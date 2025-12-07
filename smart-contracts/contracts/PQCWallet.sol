@@ -140,7 +140,7 @@ contract PQCWallet {
         IEntryPoint.UserOperation calldata userOp,
         bytes32 userOpHash,
         uint256 /*missingAccountFunds*/
-    ) external onlyEntryPoint returns (uint256 validationData) {
+    ) external virtual onlyEntryPoint returns (uint256 validationData) {
         if (!forceOnChainVerify && aggregator != address(0)) {
             IWalletAggregator(aggregator).validateUserOp(userOp, userOpHash);
             return 0;
@@ -150,18 +150,12 @@ contract PQCWallet {
         require(sig.length == SIG_LEN, "sig length");
 
         bytes memory ecdsaSig = new bytes(ECDSA_LEN);
-        bytes32[67] memory wotsSig;
-        bytes32[67] memory wotsPk;
         bytes32 confirmNextCommit;
         bytes32 proposeNextCommit;
 
         // slither-disable-next-line assembly
         assembly {
             calldatacopy(add(ecdsaSig, 0x20), sig.offset, ECDSA_LEN) // ECDSA_OFF = 0
-            let wotsSigPtr := add(sig.offset, 65) // WOTS_SIG_OFF
-            calldatacopy(wotsSig, wotsSigPtr, WOTS_SEG_LEN)
-            let wotsPkPtr := add(sig.offset, 2209) // WOTS_PK_OFF
-            calldatacopy(wotsPk, wotsPkPtr, WOTS_SEG_LEN)
             let confirmPtr := add(sig.offset, 4353) // CONFIRM_OFF
             confirmNextCommit := calldataload(confirmPtr)
             let proposePtr := add(sig.offset, 4385) // PROPOSE_OFF
@@ -172,12 +166,11 @@ contract PQCWallet {
         address recovered = _recover(userOpHash, ecdsaSig);
         if (recovered != owner) revert ECDSA_Invalid();
 
-        // WOTS commitment check
-        bytes32 computedCommit = WOTS.commitPK(wotsPk);
-        if (computedCommit != currentPkCommit) revert PQC_CommitMismatch();
-
-        // WOTS verification
-        require(WOTS.verify(userOpHash, wotsSig, wotsPk), "bad WOTS");
+        // WOTS verification (commitment check + signature verification)
+        bytes calldata wotsSigAndPk = sig[WOTS_SIG_OFF:PROPOSE_OFF];
+        if (!verifyWots(userOpHash, wotsSigAndPk, currentPkCommit)) {
+            revert PQC_CommitMismatch();
+        }
 
         // One-time rotation
         if (confirmNextCommit != nextPkCommit) revert NextCommit_ConfirmMismatch();
@@ -270,6 +263,41 @@ contract PQCWallet {
     }
 
     // --------- internal helpers ----------
+    
+    /// @notice Verify a WOTS signature against a committed public key.
+    /// @dev Extracts WOTS signature (2144 bytes) and public key (2144 bytes) from calldata,
+    ///      verifies the public key commitment matches, then verifies the signature.
+    /// @param msgHash The message hash that was signed.
+    /// @param sig The WOTS signature and public key (4288 bytes: wotsSig || wotsPk).
+    /// @param pkCommit The expected commitment to the WOTS public key.
+    /// @return valid True if the signature is valid, false otherwise (no reverts).
+    function verifyWots(
+        bytes32 msgHash,
+        bytes calldata sig,
+        bytes32 pkCommit
+    ) internal pure returns (bool valid) {
+        // Ensure we have enough data: 2144 (sig) + 2144 (pk) = 4288 bytes
+        if (sig.length < WOTS_SEG_LEN * 2) return false;
+        
+        bytes32[67] memory wotsSig;
+        bytes32[67] memory wotsPk;
+        
+        // slither-disable-next-line assembly
+        assembly {
+            // Copy WOTS signature (first 2144 bytes)
+            calldatacopy(wotsSig, sig.offset, WOTS_SEG_LEN)
+            // Copy WOTS public key (next 2144 bytes)
+            calldatacopy(wotsPk, add(sig.offset, WOTS_SEG_LEN), WOTS_SEG_LEN)
+        }
+        
+        // Verify public key commitment
+        bytes32 computedCommit = WOTS.commitPK(wotsPk);
+        if (computedCommit != pkCommit) return false;
+        
+        // Verify WOTS signature
+        return WOTS.verify(msgHash, wotsSig, wotsPk);
+    }
+    
     function _recover(bytes32 digest, bytes memory sig) internal pure returns (address) {
         if (sig.length != 65) revert Sig_Length();
         bytes32 r;
