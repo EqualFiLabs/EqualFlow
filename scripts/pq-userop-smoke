@@ -73,7 +73,7 @@ def mnemonic_file(directory):
 
 
 def run_smoke(directory, cli, runtime, account_init, ep_init, rpc):
-    bundler, ep_creator, account_creator, recipient, other, beneficiary = rpc("eth_accounts")[:6]
+    bundler, ep_creator, account_creator, other, beneficiary = rpc("eth_accounts")[:5]
     ep = install_fixture(rpc, ep_creator, ep_init)
     # Install a separate copy for the standalone gas control.
     verifier = "0x" + output(["cast", "keccak", "EqualFlow disposable verifier"])[-40:]
@@ -81,6 +81,7 @@ def run_smoke(directory, cli, runtime, account_init, ep_init, rpc):
     rpc("anvil_setCode", verifier, runtime)
     keyfile = mnemonic_file(directory)
     owner = output(["cast", "wallet", "address", "--mnemonic", keyfile])
+    recipient = owner  # A fresh receiver gives each smoke run a fresh operation digest.
 
     def pq(*args):
         subprocess.run([cli, *args], cwd=directory, check=True)
