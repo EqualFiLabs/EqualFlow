@@ -11,7 +11,7 @@ import sys
 import tempfile
 from urllib.request import urlopen
 
-from pq_common import CONTRACTS, build, calldata, check, compile_contract, local_chain, measure, output
+from pq_common import CONTRACTS, build, calldata, check, compile_contract, local_chain, measure, mined_receipt, output
 
 REV = "abff2aca61a8f0934e533d0d352978055fddbd96"
 RELEASE = f"https://raw.githubusercontent.com/eth-infinitism/account-abstraction/{REV}/deployments/mainnet/EntryPoint.json"
@@ -116,7 +116,7 @@ def run_smoke(directory, cli, runtime, account_init, ep_init, rpc):
     def submit(operation):
         data = encode(f"handleOps({OP}[],address)", "[" + operation.abi() + "]", beneficiary)
         tx_hash = rpc("eth_sendTransaction", {"from": bundler, "to": ep, "gas": hex(2_000_000), "data": data})
-        receipt = rpc("eth_getTransactionReceipt", tx_hash)
+        receipt = mined_receipt(rpc, tx_hash)
         trace = rpc("debug_traceTransaction", tx_hash, {"tracer": "callTracer"})
         return data, receipt, trace
 

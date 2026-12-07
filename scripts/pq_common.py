@@ -92,17 +92,22 @@ def calldata(pk, digest, sig):
     return output(["cast", "calldata", "verify(bytes32,bytes32,bytes)", pk, digest, sig])
 
 
+def mined_receipt(rpc, tx_hash):
+    for _ in range(100):
+        receipt = rpc("eth_getTransactionReceipt", tx_hash)
+        if receipt:
+            return receipt
+        time.sleep(0.05)
+    raise RuntimeError("local transaction receipt timed out")
+
+
 def measure(rpc, dest, data, label):
     tx = {"to": dest, "data": data, "gas": "0xf4240"}
     check(int(rpc("eth_call", tx, "latest"), 16) == 1, f"{label} failed Solidity verification")
     tx["from"] = rpc("eth_accounts")[0]
     tx_hash = rpc("eth_sendTransaction", tx)
-    for _ in range(100):
-        receipt = rpc("eth_getTransactionReceipt", tx_hash)
-        if receipt:
-            break
-        time.sleep(0.05)
-    check(receipt and int(receipt["status"], 16) == 1, "local verification transaction failed")
+    receipt = mined_receipt(rpc, tx_hash)
+    check(int(receipt["status"], 16) == 1, "local verification transaction failed")
     trace = rpc("debug_traceTransaction", tx_hash, {
         "disableMemory": True, "disableStack": True, "disableStorage": True,
     })
