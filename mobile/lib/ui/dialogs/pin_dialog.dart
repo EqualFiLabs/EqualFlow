@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 Future<String?> showPinSetupDialog(BuildContext context) {
   final pinCtrl = TextEditingController();

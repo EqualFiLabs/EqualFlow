@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
 
 import 'ui/wc_sessions_screen.dart';

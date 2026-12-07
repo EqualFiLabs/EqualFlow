@@ -3,14 +3,12 @@
 import 'dart:async';
 import 'dart:core';
 import 'dart:html' as html;
-import 'dart:js_util';
-import 'dart:ui' as ui;
+import 'dart:ui_web' as ui_web;
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../qr_code_scanner.dart';
 import 'jsqr.dart';
-import 'media.dart';
 
 /// Even though it has been highly modified, the origial implementation has been
 /// adopted from https://github.com:treeder/jsqr_flutter
@@ -79,8 +77,7 @@ class WebQrViewState extends State<WebQrView> {
 
     // video = html.VideoElement();
     WebQrView.vidDiv.children = [video];
-    // ignore: UNDEFINED_PREFIXED_NAME
-    ui.platformViewRegistry
+    ui_web.platformViewRegistry
         .registerViewFactory(viewID, (int id) => WebQrView.vidDiv);
     // giving JavaScipt some time to process the DOM changes
     Timer(const Duration(milliseconds: 500), () {
@@ -120,19 +117,15 @@ class WebQrViewState extends State<WebQrView> {
     }
 
     try {
-      var constraints = UserMediaOptions(
-          video: VideoOptions(
-        facingMode: (facing == CameraFacing.front ? 'user' : 'environment'),
-      ));
-      // dart style, not working properly:
-      // var stream =
-      //     await html.window.navigator.mediaDevices.getUserMedia(constraints);
-      // straight JS:
       if (_controller == null) {
         _controller = QRViewControllerWeb(this);
         widget.onPlatformViewCreated(_controller!);
       }
-      var stream = await promiseToFuture(getUserMedia(constraints));
+      final stream = await html.window.navigator.mediaDevices!.getUserMedia({
+        'video': {
+          'facingMode': facing == CameraFacing.front ? 'user' : 'environment',
+        },
+      });
       widget.onPermissionSet?.call(_controller!, true);
       _localStream = stream;
       video.srcObject = _localStream;
@@ -239,7 +232,7 @@ class WebQrViewState extends State<WebQrView> {
     );
   }
 
-  void _setCanvasSize(ui.Size size) {
+  void _setCanvasSize(Size size) {
     setState(() {
       _size = size;
     });
