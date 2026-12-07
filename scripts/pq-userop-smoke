@@ -4,13 +4,13 @@
 from dataclasses import dataclass, replace
 import hashlib
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 from urllib.request import urlopen
 
+from pq_common import encode, install_fixture, mnemonic_file
 from pq_common import CONTRACTS, build, calldata, check, compile_contract, local_chain, measure, mined_receipt, output
 
 REV = "abff2aca61a8f0934e533d0d352978055fddbd96"
@@ -20,37 +20,11 @@ OP = "(address,uint256,bytes,bytes,uint256,uint256,uint256,uint256,uint256,bytes
 EVENT = "UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)"
 
 
-def encode(method, *args):
-    return output(["cast", "calldata", method, *map(str, args)])
-
-
 def entrypoint_init():
     with urlopen(RELEASE, timeout=45) as response:
         data = response.read()
     check(hashlib.sha256(data).hexdigest() == SHA256, "EntryPoint release checksum mismatch")
     return json.loads(data)["bytecode"]
-
-
-def install_fixture(rpc, creator, init):
-    # Simulate creation, including child contracts, constructor storage and immutables.
-    tx = {"from": creator, "data": init, "gas": hex(12_000_000)}
-    runtime = rpc("eth_call", tx, "latest")
-    diff = rpc("debug_traceCall", tx, "latest", {"tracer": "prestateTracer", "tracerConfig": {"diffMode": True}})
-    root = None
-    for addr, state in diff["post"].items():
-        if "code" not in state:
-            continue
-        check(rpc("eth_getCode", addr, "latest") == "0x", "fixture address collision")
-        rpc("anvil_setCode", addr, state["code"])
-        rpc("anvil_setNonce", addr, hex(state["nonce"]))
-        for slot, value in state.get("storage", {}).items():
-            rpc("anvil_setStorageAt", addr, slot, value)
-            check(rpc("eth_getStorageAt", addr, slot, "latest") == value, "constructor storage mismatch")
-        check(rpc("eth_getCode", addr, "latest") == state["code"], "constructor runtime mismatch")
-        if state["code"] == runtime:
-            root = addr
-    check(root is not None, "missing constructed account")
-    return root
 
 
 @dataclass(frozen=True)
@@ -62,14 +36,6 @@ class UserOp:
 
     def abi(self):
         return f"({self.sender},{self.nonce},0x,{self.call},100000,600000,180000,2000000000,1000000000,0x,{self.signature})"
-
-
-def mnemonic_file(directory):
-    mnemonic = json.loads(output(["cast", "wallet", "new-mnemonic", "--json", "--accounts", "0"]))["data"]["mnemonic"]
-    path = directory / "ecdsa-mnemonic"
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-        f.write(mnemonic)
-    return str(path)
 
 
 def run_smoke(directory, cli, runtime, account_init, ep_init, rpc):

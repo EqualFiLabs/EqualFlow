@@ -121,3 +121,39 @@ def measure(rpc, dest, data, label):
     print(f"{label} solidity=valid execution_gas={execution} calldata_bytes={len(raw)} "
           f"zero={zeros} nonzero={len(raw)-zeros} receipt_gas={gas}", flush=True)
     return execution, gas
+
+
+def encode(method, *args):
+    return output(["cast", "calldata", method, *map(str, args)])
+
+
+
+def install_fixture(rpc, creator, init):
+    # Simulate creation, including child contracts, constructor storage and immutables.
+    tx = {"from": creator, "data": init, "gas": hex(12_000_000)}
+    runtime = rpc("eth_call", tx, "latest")
+    diff = rpc("debug_traceCall", tx, "latest", {"tracer": "prestateTracer", "tracerConfig": {"diffMode": True}})
+    root = None
+    for addr, state in diff["post"].items():
+        if "code" not in state:
+            continue
+        check(rpc("eth_getCode", addr, "latest") == "0x", "fixture address collision")
+        rpc("anvil_setCode", addr, state["code"])
+        rpc("anvil_setNonce", addr, hex(state["nonce"]))
+        for slot, value in state.get("storage", {}).items():
+            rpc("anvil_setStorageAt", addr, slot, value)
+            check(rpc("eth_getStorageAt", addr, slot, "latest") == value, "constructor storage mismatch")
+        check(rpc("eth_getCode", addr, "latest") == state["code"], "constructor runtime mismatch")
+        if state["code"] == runtime:
+            root = addr
+    check(root is not None, "missing constructed account")
+    return root
+
+
+
+def mnemonic_file(directory):
+    mnemonic = json.loads(output(["cast", "wallet", "new-mnemonic", "--json", "--accounts", "0"]))["data"]["mnemonic"]
+    path = directory / "ecdsa-mnemonic"
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+        f.write(mnemonic)
+    return str(path)

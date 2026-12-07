@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Exercise a dual-signed native transfer through EntryPoint v0.9."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+from urllib.request import urlopen
+
+from pq_common import (CONTRACTS, build, check, compile_contract, encode, install_fixture,
+                       local_chain, mined_receipt, mnemonic_file, output)
+
+EP = "0x433709009B8330FDa32311DF1C2AFA402eD8D009"
+CREATOR = "0x0A630a99Df908A81115A3022927Be82f9299987e"
+PACKED = "(address,uint256,bytes,bytes,bytes32,uint256,bytes32,bytes,bytes)"
+EVENT = "UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)"
+AMOUNT = 10**15
+
+
+def install_entrypoint(rpc):
+    # Canonical runtimes include the instantiated immutables (EntryPoint, SenderCreator, EIP-712).
+    for address, expected in [(EP, "f0d229c3dc08a14b41cbd87911c96f9180a55c63aabae897a13aa6cf6f64299a"),
+                              (CREATOR, "c595adabcf5209e80dc8885eded4a1f460396a16f7e79c0fe5a81a92c0d5911b")]:
+        url = f"https://sourcify.dev/server/v2/contract/1/{address}?fields=runtimeBytecode.onchainBytecode"
+        with urlopen(url, timeout=45) as response:
+            release = json.load(response)
+        code = release["runtimeBytecode"]["onchainBytecode"]
+        check(release["runtimeMatch"] == "exact_match" and
+              hashlib.sha256(bytes.fromhex(code[2:])).hexdigest() == expected, "v0.9 release mismatch")
+        rpc("anvil_setCode", address, code)
+        check(rpc("eth_getCode", address, "latest") == code, "runtime readback mismatch")
+    check(int(query(rpc, "senderCreator()"), 16) == int(CREATOR, 16), "incorrect SenderCreator")
+
+
+def query(rpc, method, *args):
+    return rpc("eth_call", {"to": EP, "data": encode(method, *args)}, "latest")
+
+
+def packed(op):
+    def pair(high, low):
+        return f"0x{int(op[high], 16):032x}{int(op[low], 16):032x}"
+    return "(" + ",".join([op["sender"], op["nonce"], "0x", op["callData"],
+                           pair("verificationGasLimit", "callGasLimit"), op["preVerificationGas"],
+                           pair("maxPriorityFeePerGas", "maxFeePerGas"), "0x", op["signature"]]) + ")"
+
+
+def signed(rpc, cli, directory, mnemonic, op):
+    digest = query(rpc, f"getUserOpHash({PACKED})", packed(op))
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        sig = Path(tmp) / "sig"
+        subprocess.run([cli, "sign", "--key", directory / "key", "--digest", digest, "--out", sig], check=True)
+        subprocess.run([cli, "verify", "--public-key", directory / "pk", "--digest", digest, "--signature", sig],
+                       check=True)
+        ec = output(["cast", "wallet", "sign", "--no-hash", "--mnemonic", mnemonic, digest])
+        signature = ec + sig.read_bytes().hex()
+    check(len(bytes.fromhex(signature[2:])) == 7805, "hybrid signature length")
+    return {**op, "signature": signature}, digest
+
+
+def snapshot(rpc, account, recipient):
+    return (int(query(rpc, "getNonce(address,uint192)", account, 0), 16),
+            int(rpc("eth_getBalance", account, "latest"), 16),
+            int(rpc("eth_getBalance", recipient, "latest"), 16),
+            int(query(rpc, "balanceOf(address)", account), 16))
+
+
+def verify_transfer(rpc, receipt, op, digest, recipient, before, executor):
+    tx = rpc("eth_getTransactionByHash", receipt["transactionHash"])
+    selector = output(["cast", "sig", f"handleOps({PACKED}[],address)"])
+    check(tx["from"].lower() == executor.lower() and tx["to"].lower() == EP.lower()
+          and tx["input"].startswith(selector) and int(receipt["status"], 16) == 1, "unexpected outer transaction")
+    topics = [output(["cast", "keccak", EVENT]), digest, "0x" + op["sender"][2:].lower().zfill(64), "0x" + "00"*32]
+    events = [log for log in receipt["logs"] if log["address"].lower() == EP.lower() and log["topics"] == topics]
+    check(len(events) == 1, "missing matching UserOperationEvent")
+    data = bytes.fromhex(events[0]["data"][2:])
+    check(len(data) == 128, "unexpected event data")
+    nonce, success, cost, used = (int.from_bytes(data[i:i+32], "big") for i in range(0, 128, 32))
+    after = snapshot(rpc, op["sender"], recipient)
+    check(success == 1 and nonce == before[0] and after[0] == nonce + 1 and cost > 0 and used > 0,
+          "incorrect operation outcome")
+    check(after[2] - before[2] == AMOUNT and before[1]+before[3]-after[1]-after[3] == AMOUNT + cost,
+          "incorrect ETH transfer or gas settlement")
+    print(f"userop={digest} transfer_wei={AMOUNT} nonce={nonce}->{after[0]} "
+          f"event_gas={used} cost_wei={cost} calldata_bytes={(len(tx['input'])-2)//2} "
+          f"receipt_gas={int(receipt['gasUsed'],16)}", flush=True)
+    return cost, used
+
+
+def smoke(rpc, directory, cli, artifact):
+    executor, creator, beneficiary = rpc("eth_accounts")[:3]
+    install_entrypoint(rpc)
+    mnemonic = mnemonic_file(directory)
+    owner = output(["cast", "wallet", "address", "--mnemonic", mnemonic])
+    subprocess.run([cli, "keygen", "--key", directory / "key", "--public-key", directory / "pk"], check=True)
+    pk = "0x" + (directory / "pk").read_bytes().hex()
+    args = output(["cast", "abi-encode", "f(address,address,bytes32)", EP, owner, pk])
+    account = install_fixture(rpc, creator, artifact["bytecode"]["object"] + args[2:])
+    rpc("anvil_setBalance", account, hex(2*10**18))
+    before = snapshot(rpc, account, owner)
+    op = {"sender": account, "nonce": hex(before[0]), "callData": encode("transfer(address,uint256)", owner, AMOUNT),
+          "verificationGasLimit": hex(400000), "callGasLimit": hex(100000), "preVerificationGas": hex(350000),
+          "maxFeePerGas": hex(3*10**9), "maxPriorityFeePerGas": hex(10**9), "signature": "0x"}
+    direct, digest = signed(rpc, cli, directory, mnemonic, op)
+    data = encode(f"handleOps({PACKED}[],address)", "[" + packed(direct) + "]", beneficiary)
+    tx = rpc("eth_sendTransaction", {"from": executor, "to": EP, "gas": hex(2_000_000), "data": data})
+    print("EntryPoint v0.9 direct", flush=True)
+    verify_transfer(rpc, mined_receipt(rpc, tx), direct, digest, owner, before, executor)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="equalflow-v09-") as tmp:
+        directory = Path(tmp)
+        cli, _ = build(directory)
+        artifact = compile_contract(directory, CONTRACTS / "test/fixtures/HybridTransferAccountV09.sol")
+        with local_chain(directory) as rpc:
+            smoke(rpc, directory, cli, artifact)
