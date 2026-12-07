@@ -66,6 +66,8 @@ jobs:
         run: forge test --match-contract LeanSphincsTest
       - name: Fresh signatures and Prague gas
         run: make pq-smoke
+      - name: Hybrid ERC-4337 transfer on Prague
+        run: make pq-userop-smoke
 
   mobile:
     runs-on: ubuntu-latest

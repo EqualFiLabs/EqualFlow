@@ -62,3 +62,37 @@ This experimental profile pins [EthLib](https://github.com/ethereum/EthLib/tree/
 and [leanVM](https://github.com/leanEthereum/leanVM/tree/92a97c919b2f2d6fe09853090b6b23f781ecec07/crates/lean_sphincs)
 from draft EIP-8504. The Solidity library and wrapper come from the
 [matching MIT implementation](https://github.com/CruzMolina/lean-sphincs-evm/tree/284c36c21bc7bf38a3f68a506193c98eaffeefd3/src).
+
+## Local hybrid ERC-4337 transfer
+
+Run `make pq-userop-smoke` with the signing CLI prerequisites above and access to
+GitHub for the checksum-pinned EntryPoint release. The command creates disposable
+ECDSA and leanSPHINCS keys, funds a transfer-only fixture on a fresh Prague Anvil
+chain, and submits one native transfer through EntryPoint v0.6.0. An unlocked
+local EOA submits the bundle. Both signers sign the exact 32 bytes returned by
+`getUserOpHash`. The v0.6 unpacked UserOperation carries
+`r[32] || s[32] || v[1] || leanSPHINCS[7740]`, with low-s ECDSA and v = 27 or 28.
+
+The harness downloads the official release artifact (SHA-256
+`467954685b0e8d3bbf980b8a9d67d729b2063d1c868705938bfcc5bb4bb60b42`).
+Its creation code, runtime template, and metadata reproduce from the published
+input with solc 0.8.17, London, via IR, and 1,000,000 optimizer runs.
+Anvil simulates the constructors and installs their resulting code and storage,
+including EntryPoint's SenderCreator. The hybrid account uses the same compiler
+profile as the standalone verifier. All submissions go to that ephemeral node.
+[EntryPoint release](https://github.com/eth-infinitism/account-abstraction/blob/abff2aca61a8f0934e533d0d352978055fddbd96/deployments/mainnet/EntryPoint.json)
+and [compiler input](https://github.com/eth-infinitism/account-abstraction/blob/abff2aca61a8f0934e533d0d352978055fddbd96/deployments/mainnet/solcInputs/a4c52f0671aad8941c53d6ead2063803.json).
+
+A pass requires a successful UserOperationEvent matching the hash and account,
+an exact 0.001 ETH transfer, and a single nonce increment. Changing the recipient
+or amount, omitting either signature, or making just one signature invalid must
+produce AA24 at the original nonce. Replaying the successful bundle must produce
+AA25. Every rejection preserves the account deposit, nonce and tracked balances.
+
+Output includes standalone verifier execution and receipt gas on the same digest,
+gas inside the account validation frame (including prefunding), full handleOps
+calldata bytes, EntryPoint's per-operation gas accounting, and transaction receipt
+gas. EntryPoint accounting includes the supplied preVerificationGas allowance.
+The receipt measures the entire one-operation transaction on Prague. The smoke
+covers direct local submission. Bundler mempool admission and public deployment
+are outside its scope.
