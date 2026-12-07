@@ -26,21 +26,13 @@ jobs:
       - name: Show Forge version
         run: forge --version
 
-      # Belt AND suspenders to guarantee forge-std exists in CI
-      - name: Ensure forge-std present (remove dangling submodule, then install)
-        run: |
-          # If a submodule exists but isn't populated, it leaves an empty dir that fools us.
-          git submodule deinit -f -- lib/forge-std || true
-          rm -rf lib/forge-std
-          # Install a pinned version explicitly; foundry.toml deps will be honored for other libs.
-          forge install foundry-rs/forge-std@v1.9.5
-
-      - name: Verify forge-std
-        run: |
-          ls -la lib || true
-          ls -la lib/forge-std || true
-          test -f lib/forge-std/src/Test.sol
-          test -f lib/forge-std/src/Script.sol
+      - name: Check out forge-std v1.9.5
+        uses: actions/checkout@v4
+        with:
+          repository: foundry-rs/forge-std
+          ref: b93cf4bc34ff214c099dc970b153f85ade8c9f66
+          path: smart-contracts/lib/forge-std
+          persist-credentials: false
 
       - name: Build and test
         run: |
@@ -49,6 +41,31 @@ jobs:
 
       - name: Gas snapshot
         run: forge snapshot
+
+  pq:
+    name: Post-quantum signing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.9.0
+      - name: Rust vectors and CLI tests
+        working-directory: pq-cli
+        run: cargo test --release --locked
+      - uses: actions/checkout@v4
+        with:
+          repository: foundry-rs/forge-std
+          ref: b93cf4bc34ff214c099dc970b153f85ade8c9f66
+          path: smart-contracts/lib/forge-std
+          persist-credentials: false
+      - name: Prague verifier vectors
+        working-directory: smart-contracts
+        env:
+          FOUNDRY_PROFILE: pq
+        run: forge test --match-contract LeanSphincsTest
+      - name: Fresh signatures and Prague gas
+        run: make pq-smoke
 
   mobile:
     runs-on: ubuntu-latest

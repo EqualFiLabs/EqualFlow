@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:reown_walletkit/reown_walletkit.dart';
 import 'package:web3dart/crypto.dart' as w3;
 
