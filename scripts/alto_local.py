@@ -8,11 +8,10 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from pq_common import check, install_fixture, output
+from pq_common import ROOT, check, install_fixture, output
 
-# Upstream multi-architecture OCI manifests, Foundry v1.9.0 and Alto v1.2.8.
+# Upstream multi-architecture Foundry v1.9.0 OCI manifest.
 FOUNDRY = "ghcr.io/foundry-rs/foundry@sha256:3a392c18f9b16e665e932de159fb6fa9ed972c4b4352f2f76a1a8c7ca9b57d39"
-ALTO = "ghcr.io/pimlicolabs/alto@sha256:f2661042aadefc6a4fc9c5826a14404f574c7ef2de76bdf83fe6a0829137b3c5"
 
 
 class RpcError(RuntimeError):
@@ -78,14 +77,14 @@ def chain():
         yield ident, rpc
 
 
-def install_helpers(rpc):
+def install_helpers(rpc, image):
     # Use the artifacts shipped with the same Alto image that will perform validation.
     names = {"pimlico-simulation-contract": "PimlicoSimulations.sol/PimlicoSimulations",
              "entrypoint-simulation-contract-v9": "EntryPointSimulations.sol/EntryPointSimulations09"}
     result = {}
     for creator, (key, name) in zip(rpc("eth_accounts")[5:7], names.items()):
         script = 'console.log(require("/app/src/contracts/" + process.argv[1] + ".json").bytecode.object)'
-        init = output(["docker", "run", "--rm", "--network", "none", "--entrypoint", "node", ALTO,
+        init = output(["docker", "run", "--rm", "--network", "none", "--entrypoint", "node", image,
                        "-e", script, name])
         result[key] = install_fixture(rpc, creator, init)
     return result
@@ -93,7 +92,10 @@ def install_helpers(rpc):
 
 @contextmanager
 def strict_alto(directory, chain_id, rpc, entrypoint):
-    helpers = install_helpers(rpc)
+    iid = directory / "alto-image-id"
+    subprocess.run(["docker", "build", "--load", "--iidfile", iid, ROOT / "ops/alto"], check=True)
+    image = iid.read_text().strip()
+    helpers = install_helpers(rpc, image)
     executor = json.loads(output(["cast", "wallet", "new", "--json"]))["data"][0]
     rpc("anvil_setBalance", executor["address"], hex(3 * 10**18))
     config = {"network-name": "equalflow-local", "rpc-url": "http://127.0.0.1:8545", "port": 4337,
@@ -104,7 +106,7 @@ def strict_alto(directory, chain_id, rpc, entrypoint):
     with open(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as f:
         json.dump(config, f)
     with container("--network", "container:" + chain_id, "--mount", f"type=bind,src={path},dst=/config.json,readonly",
-                   "--entrypoint", "node", ALTO, "/app/src/esm/cli/alto.js", "run", "--config", "/config.json") as ident:
+                   "--entrypoint", "node", image, "/app/src/esm/cli/alto.js", "run", "--config", "/config.json") as ident:
         bundler = endpoint(chain_id, 4337)
         check(wait_ready(bundler, ident) == rpc("eth_chainId"), "bundler chain ID mismatch")
         check([a.lower() for a in bundler("eth_supportedEntryPoints")] == [entrypoint.lower()],

@@ -116,6 +116,34 @@ def verify_transfer(rpc, receipt, op, digest, recipient, before, executor):
     return cost, used
 
 
+def simulate_success(rpc, final, digest, beneficiary, executor):
+    # Confirm the exact final operation can execute before asking Alto to admit it.
+    calldata = encode(f"handleOps({PACKED}[],address)", "[" + packed(final) + "]", beneficiary)
+    simulated = rpc("debug_traceCall", {"from": executor, "to": EP, "data": calldata, "gas": hex(2_000_000)},
+                    "latest", {"tracer": "callTracer", "tracerConfig": {"withLog": True}})
+    nonce, success, _, _ = operation_event(trace_logs(simulated), final["sender"], digest)
+    check("error" not in simulated and nonce == int(final["nonce"], 16) and success == 1, "final operation simulation failed")
+    print(f"Final operation {digest} simulated successfully at nonce {nonce}", flush=True)
+
+
+def prove_policy_rejection(rpc, bundler, executor, directory, cli, mnemonic, op, owner, args, beneficiary):
+    artifact = compile_contract(directory, CONTRACTS / "test/fixtures/BlockNumberPolicyAccount.sol")
+    probe = install_fixture(rpc, rpc("eth_accounts")[4], artifact["bytecode"]["object"] + args[2:])
+    rpc("anvil_setBalance", probe, hex(2 * 10**18))
+    before = snapshot(rpc, probe, owner)
+    signed_probe, digest = signed(rpc, cli, directory, mnemonic, {**op, "sender": probe, "nonce": hex(before[0])})
+    simulate_success(rpc, signed_probe, digest, beneficiary, executor)
+    try:
+        bundler("eth_sendUserOperation", signed_probe, EP)
+    except RpcError as error:
+        check(error.code == -32502 and "banned opcode: NUMBER" in str(error),
+              f"unexpected policy rejection: {error.code} {error}")
+        print(f"Strict policy control: {error.code} {error}", flush=True)
+    else:
+        raise RuntimeError("Alto admitted the block-number policy control")
+    check(snapshot(rpc, probe, owner) == before, "state changed on policy rejection")
+
+
 def smoke(rpc, directory, cli, artifact, container_id=None):
     executor, creator, beneficiary = rpc("eth_accounts")[:3]
     install_entrypoint(rpc)
@@ -140,6 +168,7 @@ def smoke(rpc, directory, cli, artifact, container_id=None):
         with strict_alto(directory, container_id, rpc, EP) as (bundler, bundler_executor):
             submit_via_alto(rpc, bundler, bundler_executor, directory, cli, mnemonic, op, owner,
                             beneficiary, direct["signature"][:132])
+            prove_policy_rejection(rpc, bundler, bundler_executor, directory, cli, mnemonic, op, owner, args, beneficiary)
 
 
 def submit_via_alto(rpc, bundler, bundler_executor, directory, cli, mnemonic, op, owner, beneficiary, prior_ec):
@@ -169,13 +198,7 @@ def submit_via_alto(rpc, bundler, bundler_executor, directory, cli, mnemonic, op
     final, digest = signed(rpc, cli, directory, mnemonic, op)
     print("Alto gas estimates", estimates, flush=True)
 
-    # Confirm the exact final operation can execute before asking Alto to admit it.
-    calldata = encode(f"handleOps({PACKED}[],address)", "[" + packed(final) + "]", beneficiary)
-    simulated = rpc("debug_traceCall", {"from": bundler_executor, "to": EP, "data": calldata, "gas": hex(2_000_000)},
-                    "latest", {"tracer": "callTracer", "tracerConfig": {"withLog": True}})
-    nonce, success, _, _ = operation_event(trace_logs(simulated), account, digest)
-    check("error" not in simulated and nonce == before[0] and success == 1, "final operation simulation failed")
-    print(f"Final operation {digest} simulated successfully at nonce {nonce}", flush=True)
+    simulate_success(rpc, final, digest, beneficiary, bundler_executor)
     check(bundler("eth_sendUserOperation", final, EP) == digest, "Alto returned incorrect operation hash")
     for _ in range(120):
         result = bundler("eth_getUserOperationReceipt", digest)

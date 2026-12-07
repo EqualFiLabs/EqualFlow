@@ -121,6 +121,12 @@ a matching on-chain event and executor transaction, one nonce increment, the
 exact recipient balance change and gas settlement. The harness prints account
 validation gas, operation accounting, calldata size, and transaction receipt gas.
 
-Stock Alto v1.2.8 rejects the v0.9 simulation result as an unknown
-`DelegateAndRevert` error. The smoke fails at admission when this occurs.
-[Upstream Alto issue](https://github.com/pimlicolabs/alto/issues/810).
+Docker builds the local image from the pinned Alto v1.2.8 manifest. The
+[Dockerfile](ops/alto/Dockerfile) checks the original validator checksum and
+applies the [decoder patch](ops/alto/decoder.patch) for the EntryPoint
+`DelegateAndRevert` simulation result. Build and run require no registry push.
+The smoke also signs a transfer from an unstaked test account that reads the
+block number during validation. The same signed bytes must produce a successful
+EntryPoint event in simulation and an Alto `-32502` rejection naming `NUMBER`.
+The test checks the nonce, deposit, and balances after rejection.
+[Upstream decoder issue](https://github.com/pimlicolabs/alto/issues/810).
