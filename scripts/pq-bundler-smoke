@@ -73,6 +73,22 @@ def snapshot(rpc, account, recipient):
             int(query(rpc, "balanceOf(address)", account), 16))
 
 
+def operation_event(logs, account, digest):
+    topics = [output(["cast", "keccak", EVENT]), digest, "0x" + account[2:].lower().zfill(64), "0x" + "00"*32]
+    events = [log for log in logs if log["address"].lower() == EP.lower() and log["topics"] == topics]
+    check(len(events) == 1, "missing matching UserOperationEvent")
+    data = bytes.fromhex(events[0]["data"][2:])
+    check(len(data) == 128, "unexpected event data")
+    return tuple(int.from_bytes(data[i:i+32], "big") for i in range(0, 128, 32))
+
+
+def trace_logs(frame):
+    if "error" not in frame:
+        yield from frame.get("logs", [])
+        for child in frame.get("calls", []):
+            yield from trace_logs(child)
+
+
 def account_validation_gas(rpc, tx_hash, account):
     trace = rpc("debug_traceTransaction", tx_hash, {"tracer": "callTracer"})
     selector = output(["cast", "sig", f"validateUserOp({PACKED},bytes32,uint256)"])
@@ -87,12 +103,7 @@ def verify_transfer(rpc, receipt, op, digest, recipient, before, executor):
     selector = output(["cast", "sig", f"handleOps({PACKED}[],address)"])
     check(tx["from"].lower() == executor.lower() and tx["to"].lower() == EP.lower()
           and tx["input"].startswith(selector) and int(receipt["status"], 16) == 1, "unexpected outer transaction")
-    topics = [output(["cast", "keccak", EVENT]), digest, "0x" + op["sender"][2:].lower().zfill(64), "0x" + "00"*32]
-    events = [log for log in receipt["logs"] if log["address"].lower() == EP.lower() and log["topics"] == topics]
-    check(len(events) == 1, "missing matching UserOperationEvent")
-    data = bytes.fromhex(events[0]["data"][2:])
-    check(len(data) == 128, "unexpected event data")
-    nonce, success, cost, used = (int.from_bytes(data[i:i+32], "big") for i in range(0, 128, 32))
+    nonce, success, cost, used = operation_event(receipt["logs"], op["sender"], digest)
     after = snapshot(rpc, op["sender"], recipient)
     check(success == 1 and nonce == before[0] and after[0] == nonce + 1 and cost > 0 and used > 0,
           "incorrect operation outcome")
@@ -160,8 +171,11 @@ def submit_via_alto(rpc, bundler, bundler_executor, directory, cli, mnemonic, op
 
     # Confirm the exact final operation can execute before asking Alto to admit it.
     calldata = encode(f"handleOps({PACKED}[],address)", "[" + packed(final) + "]", beneficiary)
-    simulated = rpc("eth_call", {"from": bundler_executor, "to": EP, "data": calldata, "gas": hex(2_000_000)}, "latest")
-    check(simulated == "0x", "unexpected handleOps simulation result")
+    simulated = rpc("debug_traceCall", {"from": bundler_executor, "to": EP, "data": calldata, "gas": hex(2_000_000)},
+                    "latest", {"tracer": "callTracer", "tracerConfig": {"withLog": True}})
+    nonce, success, _, _ = operation_event(trace_logs(simulated), account, digest)
+    check("error" not in simulated and nonce == before[0] and success == 1, "final operation simulation failed")
+    print(f"Final operation {digest} simulated successfully at nonce {nonce}", flush=True)
     check(bundler("eth_sendUserOperation", final, EP) == digest, "Alto returned incorrect operation hash")
     for _ in range(120):
         result = bundler("eth_getUserOperationReceipt", digest)
