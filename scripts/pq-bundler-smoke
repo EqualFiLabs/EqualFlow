@@ -158,6 +158,10 @@ def submit_via_alto(rpc, bundler, bundler_executor, directory, cli, mnemonic, op
     final, digest = signed(rpc, cli, directory, mnemonic, op)
     print("Alto gas estimates", estimates, flush=True)
 
+    # Confirm the exact final operation can execute before asking Alto to admit it.
+    calldata = encode(f"handleOps({PACKED}[],address)", "[" + packed(final) + "]", beneficiary)
+    simulated = rpc("eth_call", {"from": bundler_executor, "to": EP, "data": calldata, "gas": hex(2_000_000)}, "latest")
+    check(simulated == "0x", "unexpected handleOps simulation result")
     check(bundler("eth_sendUserOperation", final, EP) == digest, "Alto returned incorrect operation hash")
     for _ in range(120):
         result = bundler("eth_getUserOperationReceipt", digest)
