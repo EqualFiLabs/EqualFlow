@@ -9,7 +9,12 @@ publish = false
 [dependencies]
 lean_sphincs = { git = "https://github.com/leanEthereum/leanVM", rev = "92a97c919b2f2d6fe09853090b6b23f781ecec07" }
 hex = "0.4"
+clap = { version = "4.5", features = ["derive"] }
+rustix = { version = "1", features = ["fs", "process"] }
+getrandom = { version = "0.3", features = ["std"] }
+zeroize = "1"
 
 [dev-dependencies]
+tempfile = "3"
 serde_json = "1"
 serde_yaml = "0.9"
