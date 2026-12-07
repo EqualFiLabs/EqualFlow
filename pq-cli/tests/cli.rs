@@ -106,6 +106,7 @@ fn rejects_unsafe_keys_and_preserves_existing_outputs() {
     keygen(dir, "key", "pub", 0);
     let key = fs::read(dir.join("key")).unwrap();
     let seed_hex = hex::encode(&key[HEADER.len()..]);
+    keygen(dir, "unused", "./unused", 2);
     keygen(dir, "key", "unused", 2);
     keygen(dir, "unused", "pub", 2);
     assert!(!dir.join("unused").exists());
@@ -134,4 +135,66 @@ fn rejects_unsafe_keys_and_preserves_existing_outputs() {
     }
     assert!(!dir.join("sig").exists());
     assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+}
+
+#[test]
+fn restrictive_umask_still_produces_readable_private_files() {
+    let tmp = private_dir();
+    let status = Command::new("sh")
+        .args([
+            "-c",
+            r#"umask 0777; exec "$0" keygen --key key --public-key pub"#,
+            env!("CARGO_BIN_EXE_equalflow-pq"),
+        ])
+        .current_dir(tmp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    for name in ["key", "pub"] {
+        assert_eq!(
+            fs::metadata(tmp.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    sign(tmp.path(), DIGEST, 0);
+}
+
+#[test]
+fn concurrent_keygen_keeps_the_winning_public_key() {
+    let tmp = private_dir();
+    let spawn = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_equalflow-pq"))
+            .current_dir(tmp.path())
+            .args(["keygen", "--key", "key", "--public-key", name])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut a = spawn("a");
+    let mut b = spawn("b");
+    let (winner, loser) = match (a.wait().unwrap().code(), b.wait().unwrap().code()) {
+        (Some(0), Some(2)) => ("a", "b"),
+        (Some(2), Some(0)) => ("b", "a"),
+        codes => panic!("unexpected keygen statuses {codes:?}"),
+    };
+    assert!(!tmp.path().join(loser).exists());
+    sign(tmp.path(), DIGEST, 0);
+    cli(
+        tmp.path(),
+        &[
+            "verify",
+            "--public-key",
+            winner,
+            "--digest",
+            DIGEST,
+            "--signature",
+            "sig",
+        ],
+        0,
+    );
 }

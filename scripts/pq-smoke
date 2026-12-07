@@ -36,7 +36,7 @@ def check_manifest(directory):
             check(actual == expected, f"checksum mismatch for {name}")
 
 
-def build():
+def build(directory):
     for tool in ("anvil", "cast", "forge"):
         check(FOUNDRY_COMMIT in output([tool, "--version"]), "install Foundry v1.9.0")
     check_manifest(VENDOR)
@@ -44,10 +44,12 @@ def build():
     cargo = ["cargo", "build", "--locked", "--release", "--bin", "equalflow-pq", "--message-format=json"]
     messages = map(json.loads, output(cargo, cwd=ROOT / "pq-cli").splitlines())
     cli = next(item["executable"] for item in messages if item.get("executable"))
-    env = dict(os.environ, FOUNDRY_PROFILE="pq")
+    artifacts = directory / "artifacts"
+    env = dict(os.environ, FOUNDRY_PROFILE="pq", FOUNDRY_OUT=str(artifacts))
     contract = "LeanSphincsVerifierContract"
-    subprocess.run(["forge", "build", str(VENDOR / f"{contract}.sol")], cwd=CONTRACTS, env=env, check=True)
-    artifact = json.loads((CONTRACTS / "out-pq" / f"{contract}.sol" / f"{contract}.json").read_text())
+    subprocess.run(["forge", "build", "--no-cache", "--out", str(artifacts), str(VENDOR / f"{contract}.sol")],
+                   cwd=CONTRACTS, env=env, check=True)
+    artifact = json.loads((artifacts / f"{contract}.sol" / f"{contract}.json").read_text())
     settings = artifact["metadata"]["settings"]
     check(settings["viaIR"] and settings["evmVersion"] == "prague"
           and settings["optimizer"] == {"enabled": True, "runs": 200}
@@ -170,8 +172,10 @@ def smoke(cli, runtime, directory, rpc):
 
 if __name__ == "__main__":
     try:
-        cli, runtime = build()
-        with tempfile.TemporaryDirectory(prefix="equalflow-pq-") as tmp, local_chain(Path(tmp)) as node:
-            smoke(cli, runtime, Path(tmp), node)
+        with tempfile.TemporaryDirectory(prefix="equalflow-pq-") as tmp:
+            directory = Path(tmp)
+            cli, runtime = build(directory)
+            with local_chain(directory) as node:
+                smoke(cli, runtime, directory, node)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

@@ -61,6 +61,17 @@ jobs:
       - name: Rust vectors and CLI tests
         working-directory: pq-cli
         run: cargo test --release --locked
+      - uses: actions/checkout@v4
+        with:
+          repository: foundry-rs/forge-std
+          ref: b93cf4bc34ff214c099dc970b153f85ade8c9f66
+          path: smart-contracts/lib/forge-std
+          persist-credentials: false
+      - name: Prague verifier vectors
+        working-directory: smart-contracts
+        env:
+          FOUNDRY_PROFILE: pq
+        run: forge test --match-contract LeanSphincsTest
       - name: Fresh signatures and Prague gas
         run: make pq-smoke
 

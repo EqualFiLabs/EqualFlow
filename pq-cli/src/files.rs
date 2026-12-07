@@ -6,7 +6,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use equalflow_pq::SECRET_KEY_LEN;
-use rustix::fs::{AtFlags, Mode, OFlags, linkat, open, openat, unlinkat};
+use rustix::fs::{
+    AtFlags, FlockOperation, Mode, OFlags, fchmod, flock, linkat, open, openat, statat, unlinkat,
+};
 use rustix::process::geteuid;
 use zeroize::Zeroizing;
 
@@ -113,6 +115,7 @@ impl<'a> Staged<'a> {
             Mode::from_raw_mode(0o600),
         )?);
         let staged = Self { dest, tmp };
+        fchmod(&file, Mode::from_raw_mode(0o600))?;
         for chunk in chunks {
             file.write_all(chunk)?;
         }
@@ -146,12 +149,32 @@ pub fn write_keypair(
 ) -> io::Result<()> {
     let secret = Staged::write(Destination::open(key, true)?, &[HEADER, seed])?;
     let public = Staged::write(Destination::open(public, false)?, &[pk])?;
-    secret.publish()?;
-    if let Err(err) = public.publish() {
-        unlinkat(&secret.dest.parent, secret.dest.name, AtFlags::empty())?;
-        return Err(err);
+    let key_dir = secret.dest.parent.metadata()?;
+    let pub_dir = public.dest.parent.metadata()?;
+    if secret.dest.name == public.dest.name
+        && (key_dir.dev(), key_dir.ino()) == (pub_dir.dev(), pub_dir.ino())
+    {
+        return Err(invalid("key and public key require distinct paths"));
     }
-    Ok(())
+    // Serialize keygen publications to this private directory. Never remove a visible
+    // output by pathname: another process may already have replaced that name.
+    flock(&secret.dest.parent, FlockOperation::LockExclusive)?;
+    match statat(
+        &secret.dest.parent,
+        secret.dest.name,
+        AtFlags::SYMLINK_NOFOLLOW,
+    ) {
+        Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+        Err(rustix::io::Errno::NOENT) => (),
+        Err(err) => return Err(err.into()),
+    }
+    public.publish()?;
+    secret.publish().map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!("public key written, private key publication failed: {err}"),
+        )
+    })
 }
 
 pub fn write_signature(path: &Path, sig: &[u8]) -> io::Result<()> {
