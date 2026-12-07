@@ -96,3 +96,31 @@ gas. EntryPoint accounting includes the supplied preVerificationGas allowance.
 The receipt measures the entire one-operation transaction on Prague. The smoke
 covers direct local submission. Bundler mempool admission and public deployment
 are outside its scope.
+
+## EntryPoint v0.9 and strict bundler smoke
+
+Run `make pq-bundler-smoke` with the CLI prerequisites above and a local Docker
+engine. The harness publishes ephemeral Anvil and Alto RPC ports on loopback,
+generates separate disposable account and executor keys, and prepares a native
+transfer of 0.001 ETH. To exercise only the direct transfer, run
+`python3 -B scripts/pq-bundler-smoke --direct`.
+
+The fixture installs the canonical EntryPoint and SenderCreator runtime code,
+including constructor immutables, and sets their post-construction nonces on
+Prague Anvil. Their SHA-256 digests are pinned. Both runtimes require a Sourcify
+exact match. This uses the addresses from the
+[v0.9.0 release](https://github.com/eth-infinitism/account-abstraction/releases/tag/v0.9.0).
+The account signs the 32-byte EIP-712 digest from the packed v0.9 operation
+using the same hybrid signature format as the v0.6 smoke.
+
+The first submission calls `handleOps` directly. The second uses a fresh nonce,
+requests an estimate with both signatures, finalizes gas limits and signs again.
+Alto has its own funded executor and strict tracing enabled. Success requires
+an accepted operation hash matching EntryPoint, a successful bundler receipt,
+a matching on-chain event and executor transaction, one nonce increment, the
+exact recipient balance change and gas settlement. The harness prints account
+validation gas, operation accounting, calldata size, and transaction receipt gas.
+
+Stock Alto v1.2.8 rejects the v0.9 simulation result as an unknown
+`DelegateAndRevert` error. The smoke fails at admission when this occurs.
+[Upstream Alto issue](https://github.com/pimlicolabs/alto/issues/810).
