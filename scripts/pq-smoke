@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""Exercise the public CLI and the pinned verifier on a private, ephemeral Prague chain."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+
+ROOT = Path(__file__).resolve().parents[1]
+CONTRACTS = ROOT / "smart-contracts"
+VECTORS = CONTRACTS / "testdata" / "lean-sphincs"
+VENDOR = CONTRACTS / "contracts" / "vendor" / "leansphincs"
+FOUNDRY_COMMIT = "6056c5845d34205a83cf7108042adb137325c9df"
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def output(args, **kwargs):
+    return subprocess.check_output(args, text=True, **kwargs).strip()
+
+
+def check_manifest(directory):
+    for line in (directory / "SHA256SUMS").read_text().splitlines():
+        if line and not line.startswith("#"):
+            expected, name = line.split(maxsplit=1)
+            actual = hashlib.sha256((directory / name).read_bytes()).hexdigest()
+            check(actual == expected, f"checksum mismatch for {name}")
+
+
+def build():
+    for tool in ("anvil", "cast", "forge"):
+        check(FOUNDRY_COMMIT in output([tool, "--version"]), "install Foundry v1.9.0")
+    check_manifest(VENDOR)
+    check_manifest(VECTORS / "c4474ed4")
+    cargo = ["cargo", "build", "--locked", "--release", "--bin", "equalflow-pq", "--message-format=json"]
+    messages = map(json.loads, output(cargo, cwd=ROOT / "pq-cli").splitlines())
+    cli = next(item["executable"] for item in messages if item.get("executable"))
+    env = dict(os.environ, FOUNDRY_PROFILE="pq")
+    contract = "LeanSphincsVerifierContract"
+    subprocess.run(["forge", "build", str(VENDOR / f"{contract}.sol")], cwd=CONTRACTS, env=env, check=True)
+    artifact = json.loads((CONTRACTS / "out-pq" / f"{contract}.sol" / f"{contract}.json").read_text())
+    settings = artifact["metadata"]["settings"]
+    check(settings["viaIR"] and settings["evmVersion"] == "prague"
+          and settings["optimizer"] == {"enabled": True, "runs": 200}
+          and settings["metadata"]["bytecodeHash"] == "ipfs", "unexpected verifier build settings")
+    code = artifact["deployedBytecode"]["object"]
+    runtime = bytes.fromhex(code.removeprefix("0x"))
+    # solc 0.8.30's CBOR map contains a SHA-256 IPFS multihash and compiler version.
+    check(runtime[-53:-43] == bytes.fromhex("a2646970667358221220")
+          and runtime[-11:] == bytes.fromhex("64736f6c634300081e0033"), "unexpected runtime metadata")
+    return cli, code
+
+
+@contextmanager
+def local_chain(directory):
+    ipc = directory / "anvil.ipc"
+    args = ["anvil", "--host", "127.0.0.1", "--port", "0", "--ipc", str(ipc),
+            "--hardfork", "prague", "--steps-tracing", "--silent"]
+    process = subprocess.Popen(args, stdout=subprocess.DEVNULL)
+
+    def rpc(method, *params):
+        return json.loads(output(["cast", "rpc", "--rpc-url", str(ipc), "--raw", method],
+                                 input=json.dumps(params), timeout=30))
+
+    try:
+        for _ in range(200):
+            if ipc.is_socket():
+                break
+            check(process.poll() is None, "Anvil exited before opening its private socket")
+            time.sleep(0.05)
+        check(ipc.is_socket(), "Anvil startup timed out")
+        yield rpc
+    finally:
+        process.terminate()
+        process.wait(timeout=10)
+
+
+def calldata(pk, digest, sig):
+    return output(["cast", "calldata", "verify(bytes32,bytes32,bytes)", pk, digest, sig])
+
+
+def measure(rpc, dest, data, label):
+    tx = {"to": dest, "data": data, "gas": "0xf4240"}
+    check(int(rpc("eth_call", tx, "latest"), 16) == 1, f"{label} failed Solidity verification")
+    tx["from"] = rpc("eth_accounts")[0]
+    tx_hash = rpc("eth_sendTransaction", tx)
+    for _ in range(100):
+        receipt = rpc("eth_getTransactionReceipt", tx_hash)
+        if receipt:
+            break
+        time.sleep(0.05)
+    check(receipt and int(receipt["status"], 16) == 1, "local verification transaction failed")
+    trace = rpc("debug_traceTransaction", tx_hash, {
+        "disableMemory": True, "disableStack": True, "disableStorage": True,
+    })
+    execution = sum(step["gasCost"] for step in trace["structLogs"])
+    raw = bytes.fromhex(data[2:])
+    zeros = raw.count(0)
+    tokens = zeros + 4 * (len(raw) - zeros)
+    gas = int(receipt["gasUsed"], 16)
+    check(len(raw) == 7876 and execution > 0, "incomplete verifier measurement")
+    check(gas == 21000 + max(4 * tokens + execution, 10 * tokens), "Prague receipt mismatch")
+    print(f"{label} solidity=valid execution_gas={execution} calldata_bytes={len(raw)} "
+          f"zero={zeros} nonzero={len(raw)-zeros} receipt_gas={gas}", flush=True)
+    return execution, gas
+
+
+def known_answer():
+    path = VECTORS / "c4474ed4/verify/verify_valid_known_answer/data.yaml"
+    # Only this frozen, SHA-256-checked subset of YAML is needed for the gas control.
+    fields = {}
+    for line in path.read_text().splitlines():
+        if line.startswith("  "):
+            name, value = line.strip().split(": ")
+            fields[name] = value.strip("'")
+    return calldata(fields["public_key"], fields["message"], fields["signature"])
+
+
+def smoke(cli, runtime, directory, rpc):
+    # Install the exact compiled runtime at an unused address in the disposable node.
+    dest = "0x" + output(["cast", "keccak", "EqualFlow disposable verifier"])[-40:]
+    rpc("anvil_setCode", dest, runtime)
+    check(measure(rpc, dest, known_answer(), "known_answer") == (125302, 333250),
+          "fixed known-answer gas regression")
+    digest = "0x" + secrets.token_hex(32)
+
+    def run(*args):
+        subprocess.run([cli, *args], cwd=directory, check=True)
+
+    run("keygen", "--key", "key", "--public-key", "pk")
+    run("sign", "--key", "key", "--digest", digest, "--out", "sig")
+    run("verify", "--public-key", "pk", "--digest", digest, "--signature", "sig")
+    print(f"fresh digest={digest} rust=valid", flush=True)
+    pk = (directory / "pk").read_bytes()
+    sig = (directory / "sig").read_bytes()
+    measure(rpc, dest, calldata("0x"+pk.hex(), digest, "0x"+sig.hex()), "fresh")
+    run("keygen", "--key", "other-key", "--public-key", "other-pk")
+    wrong_key = (directory / "other-pk").read_bytes()
+    changed = f"0x{int(digest, 16) ^ 1:064x}"
+    old = json.loads((VECTORS / "legacy.json").read_text())
+    cases = [
+        ("changed digest", pk, changed, sig, 1),
+        ("wrong key", wrong_key, digest, sig, 1),
+        ("short signature", pk, digest, sig[:-1], 2),
+        ("long signature", pk, digest, sig + bytes(1), 2),
+        ("changed signature", pk, digest, sig[:-1] + bytes([sig[-1] ^ 1]), 1),
+        ("older revision", bytes.fromhex(old["public_key"][2:]), old["message"],
+         bytes.fromhex(old["signature"][2:]), 1),
+    ]
+    for label, key, message, signature, expected in cases:
+        (directory / "check-pk").write_bytes(key)
+        (directory / "check-sig").write_bytes(signature)
+        result = subprocess.run([cli, "verify", "--public-key", "check-pk", "--digest", message,
+                                 "--signature", "check-sig"], cwd=directory, capture_output=True)
+        check(result.returncode == expected, f"unexpected Rust verdict for {label}")
+        data = calldata("0x"+key.hex(), message, "0x"+signature.hex())
+        check(int(rpc("eth_call", {"to": dest, "data": data}, "latest"), 16) == 0,
+              f"unexpected Solidity verdict for {label}")
+    print(f"rejection_cases={len(cases)} rust=passed solidity=passed")
+
+
+if __name__ == "__main__":
+    try:
+        cli, runtime = build()
+        with tempfile.TemporaryDirectory(prefix="equalflow-pq-") as tmp, local_chain(Path(tmp)) as node:
+            smoke(cli, runtime, Path(tmp), node)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

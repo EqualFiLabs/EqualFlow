@@ -50,6 +50,20 @@ jobs:
       - name: Gas snapshot
         run: forge snapshot
 
+  pq:
+    name: Post-quantum signing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.9.0
+      - name: Rust vectors and CLI tests
+        working-directory: pq-cli
+        run: cargo test --release --locked
+      - name: Fresh signatures and Prague gas
+        run: make pq-smoke
+
   mobile:
     runs-on: ubuntu-latest
     defaults:

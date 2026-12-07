@@ -21,6 +21,8 @@ cbor_metadata = true
 fs_permissions = [{ access = "read", path = "./testdata/lean-sphincs" }]
 
 [profile.pq]
+out = "out-pq"
+cache_path = "cache-pq"
 solc_version = "0.8.30"
 evm_version = "prague"
 via_ir = true
