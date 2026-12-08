@@ -90,6 +90,62 @@ Rpc localRpc(int port) {
   };
 }
 
+class GasQuoteException implements Exception {
+  final String message;
+  const GasQuoteException(this.message);
+}
+
+BigInt _gasQuantity(dynamic value, String field, {bool allowZero = false}) {
+  if (value is String &&
+      RegExp(r'^0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,29})$').hasMatch(value)) {
+    final n = BigInt.parse(value);
+    if (allowZero || n > BigInt.zero) return n;
+  }
+  // EntryPoint v0.9 rejects gas and fee fields wider than 120 bits (AA94).
+  throw GasQuoteException('Bundler returned an invalid $field.');
+}
+
+Future<Operation> estimateTransferGas(
+    Rpc bundler, Map<String, String> fields) async {
+  final maxFee = _gasQuantity(fields['maxFeePerGas'], 'maxFeePerGas');
+  final priority = _gasQuantity(
+      fields['maxPriorityFeePerGas'], 'maxPriorityFeePerGas',
+      allowZero: true);
+  if (priority > maxFee) {
+    throw const GasQuoteException(
+        'Priority fee exceeds the maximum gas price.');
+  }
+  final estimate = await bundler('eth_estimateUserOperationGas', [
+    {...fields, 'signature': '0x${'ff' * pqSignatureBytes}'},
+    entryPoint
+  ]);
+  if (estimate is! Map) {
+    throw const GasQuoteException('Bundler returned an invalid gas estimate.');
+  }
+  final verification =
+      _gasQuantity(estimate['verificationGasLimit'], 'verificationGasLimit');
+  final call = _gasQuantity(estimate['callGasLimit'], 'callGasLimit');
+  final pre =
+      _gasQuantity(estimate['preVerificationGas'], 'preVerificationGas');
+
+  // ERC-7562 LIM-060 is strictly below 500,000. Keep room for its 4,000 gas
+  // validation slack. A full-size unsigned proof can skip the WOTS layers:
+  // the measured gap is 60,204 gas on the pinned verifier (see docs/mobile.md).
+  final ceiling = BigInt.from(499999);
+  final withSlack = verification + BigInt.from(4000);
+  if (withSlack > ceiling) {
+    throw const GasQuoteException(
+        'Estimated verification gas leaves too little room below the 500,000 limit.');
+  }
+  final withProof = withSlack + BigInt.from(64000);
+  return Operation({
+    ...fields,
+    'verificationGasLimit': _qty(withProof > ceiling ? ceiling : withProof),
+    'callGasLimit': _qty(call),
+    'preVerificationGas': _qty(pre),
+  });
+}
+
 enum Settlement { pending, confirmed, reverted, superseded }
 
 class Transfer {
@@ -128,9 +184,14 @@ class Transfer {
     final nonce = await _nonce(account.address, 'latest');
     final undeployed =
         await chain('eth_getCode', [account.address, 'latest']) == '0x';
-    final prices =
-        (await bundler('pimlico_getUserOperationGasPrice', []))['fast'];
-    return Operation({
+    final quote = await bundler('pimlico_getUserOperationGasPrice', []);
+    final prices = quote is Map ? quote['fast'] : null;
+    if (prices is! Map ||
+        prices['maxFeePerGas'] is! String ||
+        prices['maxPriorityFeePerGas'] is! String) {
+      throw const GasQuoteException('Bundler returned an invalid gas price.');
+    }
+    final fields = <String, String>{
       'sender': account.address,
       'nonce': _qty(nonce),
       if (undeployed) ...{
@@ -139,12 +200,10 @@ class Transfer {
       },
       'callData':
           '${_selector('transfer(address,uint256)')}${_addr(recipient)}${word(amount)}',
-      'verificationGasLimit': _qty(BigInt.from(undeployed ? 475000 : 400000)),
-      'preVerificationGas': _qty(BigInt.from(350000)),
-      'callGasLimit': _qty(BigInt.from(100000)),
       'maxFeePerGas': prices['maxFeePerGas'],
       'maxPriorityFeePerGas': prices['maxPriorityFeePerGas'],
-    });
+    };
+    return estimateTransferGas(bundler, fields);
   }
 
   Future<void> submit(Operation op, PqSigner signer,

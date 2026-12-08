@@ -60,6 +60,8 @@ class _WalletPageState extends State<WalletPage> {
       await action();
     } on FormatException {
       _status = 'Check the recovery phrase, address, or amount and try again.';
+    } on GasQuoteException catch (e) {
+      _status = e.message;
     } on RpcRejected catch (e) {
       _status = e.toString();
     } catch (_) {

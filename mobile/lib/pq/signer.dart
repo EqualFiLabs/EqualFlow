@@ -8,6 +8,8 @@ import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
 import 'package:web3dart/crypto.dart' as eth;
 
+const pqSignatureBytes = 7740;
+
 typedef _KeyNative = Int32 Function(Pointer<Uint8>, Pointer<Uint8>);
 typedef _Key = int Function(Pointer<Uint8>, Pointer<Uint8>);
 typedef _SignNative = Int32 Function(
@@ -22,7 +24,7 @@ Uint8List _native(Uint8List seed, Uint8List? digest) {
   return using((arena) {
     final key = arena<Uint8>(32);
     key.asTypedList(32).setAll(0, seed);
-    final outputSize = digest == null ? 32 : 7740;
+    final outputSize = digest == null ? 32 : pqSignatureBytes;
     final output = arena<Uint8>(outputSize);
     try {
       final int status;
@@ -60,7 +62,8 @@ abstract interface class PqSigner {
 Future<bool> verifyPq(String publicKey, Uint8List digest, String signature) =>
     Isolate.run(() {
       if (digest.length != 32 ||
-          !RegExp(r'^0x[0-9a-fA-F]{15480}$').hasMatch(signature)) {
+          signature.length != 2 + 2 * pqSignatureBytes ||
+          !RegExp(r'^0x[0-9a-fA-F]+$').hasMatch(signature)) {
         return false;
       }
       final raw = bytes(signature), pk = bytes(publicKey);
@@ -70,10 +73,10 @@ Future<bool> verifyPq(String publicKey, Uint8List digest, String signature) =>
       return using((arena) {
         final key = arena<Uint8>(32),
             message = arena<Uint8>(32),
-            sig = arena<Uint8>(7740);
+            sig = arena<Uint8>(pqSignatureBytes);
         key.asTypedList(32).setAll(0, pk);
         message.asTypedList(32).setAll(0, digest);
-        sig.asTypedList(7740).setAll(0, raw);
+        sig.asTypedList(pqSignatureBytes).setAll(0, raw);
         return check(key, message, sig) == 0;
       });
     });
