@@ -34,6 +34,7 @@ with tempfile.TemporaryDirectory(prefix='equalflow-mobile-') as tmp, chain() as 
         ports = [output(['docker', 'port', ident, str(p) + '/tcp']).split(':')[-1] for p in [8545, 4337]]
         defines = [f'--dart-define={k}={v}' for k, v in zip(['CHAIN_PORT', 'ALTO_PORT', 'PQ_FACTORY'],
                                                               [*ports, factory])]
+        defines.append('--dart-define=ETHLABS=false')
         if args.host_test:
             messages = output(['cargo', 'build', '--release', '--locked', '-p', 'equalflow-mobile',
                                '--message-format=json'], cwd=ROOT / 'pq-cli')

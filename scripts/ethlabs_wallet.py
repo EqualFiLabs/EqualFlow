@@ -1,5 +1,6 @@
 """Local Ethlabs ERC-4337 operations, signed by the EqualFlow Rust CLI."""
 import argparse
+import json
 import runpy
 import time
 from pathlib import Path
@@ -10,6 +11,13 @@ from pq_common import ROOT, check, encode, mined_receipt, output
 
 v09 = SimpleNamespace(**runpy.run_path(str(ROOT / "scripts/pq-bundler-smoke")))
 ZERO = "0x" + "00" * 20
+RELEASE = json.loads((ROOT / "mobile/assets/ethlabs-release.json").read_text())
+
+
+def check_release_contract(rpc, address, record):
+    check(address.lower() == record["address"]
+          and output(["cast", "keccak", rpc("eth_getCode", address, "latest")]) == record["runtimeKeccak"],
+          "contract does not match EqualFlow release manifest")
 
 
 def view(rpc, to, method, *args):
@@ -18,9 +26,10 @@ def view(rpc, to, method, *args):
 
 def operation(rpc, bundler, cli, keys, factory, action, target, amount=0):
     """Salt zero and no recovery key; the original public key fixes the address across rotations."""
-    check(output(["cast", "keccak", rpc("eth_getCode", factory, "latest")]) ==
-          "0xd8fd58c292936d6d42e5a494462746bb169acd6e8882bb038f765bf284e3405e",
-          "unexpected local Ethlabs factory")
+    check_release_contract(rpc, factory, RELEASE["factory"])
+    implementation = "0x" + view(rpc, factory, "accountImplementation()")[-40:]
+    verifier = "0x" + view(rpc, implementation, "proofVerifier()")[-40:]
+    check_release_contract(rpc, verifier, RELEASE["proofVerifier"])
     pk = "0x" + (keys / "pk").read_bytes().hex()
     sender = "0x" + view(rpc, factory, "getAddress(bytes32,address,uint256)", pk, ZERO, 0)[-40:]
     check(int(rpc("eth_chainId"), 16) == int(bundler("eth_chainId"), 16) == 31337

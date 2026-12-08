@@ -20,10 +20,10 @@ class _Store implements KeyValueStore {
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets(
-      'restore the rotated Ethlabs owner and send from its original proxy',
+      'create a new Ethlabs wallet and restore a rotated one',
       (t) async {
     const address = String.fromEnvironment('WALLET_ADDRESS');
-    final network = localNetwork();
+    final network = await localNetwork();
     final ns = 'ethlabs-test/${DateTime.now().microsecondsSinceEpoch}';
     Future<void> boot(String profile) async {
       await t.pumpWidget(MaterialApp(
@@ -98,26 +98,61 @@ void main() {
     expect(
         t.widget<SelectableText>(find.byKey(const Key('receive-address'))).data,
         address);
-    await t.enterText(find.byType(TextField).at(0),
-        const String.fromEnvironment('RECIPIENT'));
-    await t.enterText(find.byType(TextField).at(1), '0.001');
-    await tap('Send ETH');
-    await tap('Confirm');
-    await wait(find.text('Enter wallet PIN'));
-    await t.enterText(dialogFields, '735192');
-    await tap('Unlock');
-    for (var i = 0; i < 180; i++) {
-      if (find.text('Transfer confirmed.').evaluate().isNotEmpty) break;
-      if (find
-          .text('Awaiting inclusion. Check the receipt before sending again.')
-          .evaluate()
-          .isNotEmpty) {
-        await tap('Check receipt');
+    Future<void> send() async {
+      await t.enterText(find.byType(TextField).at(0),
+          const String.fromEnvironment('RECIPIENT'));
+      await t.enterText(find.byType(TextField).at(1), '0.001');
+      await tap('Send ETH');
+      await tap('Confirm');
+      await wait(find.text('Enter wallet PIN'));
+      await t.enterText(dialogFields, '735192');
+      await tap('Unlock');
+      for (var i = 0; i < 180; i++) {
+        if (find.text('Transfer confirmed.').evaluate().isNotEmpty) break;
+        if (find
+            .text('Awaiting inclusion. Check the receipt before sending again.')
+            .evaluate()
+            .isNotEmpty) {
+          await tap('Check receipt');
+        }
+        await t.pump(const Duration(milliseconds: 350));
       }
-      await t.pump(const Duration(milliseconds: 350));
+      expect(find.text('Transfer confirmed.'), findsOneWidget);
     }
-    expect(find.text('Transfer confirmed.'), findsOneWidget);
-    for (final profile in ['backup', 'restore']) {
+
+    await send();
+    await boot('new');
+    await tap('Create wallet');
+    await pin();
+    await wait(find.byKey(const Key('backup-words')));
+    final initialWords =
+        t.widget<Text>(find.byKey(const Key('backup-words'))).data!;
+    await tap('I saved the words');
+    final addressWidget = find.byKey(const Key('receive-address'));
+    await wait(addressWidget);
+    final created = t.widget<SelectableText>(addressWidget).data!;
+    expect(created, isNot(address));
+    expect(await network.chain('eth_getCode', [created, 'latest']), '0x');
+    await boot('new-restore');
+    await tap('Restore wallet');
+    await pin();
+    await wait(find.byKey(const Key('phrase')));
+    await t.enterText(find.byKey(const Key('phrase')), initialWords);
+    await tap('Restore');
+    await tap('Open account');
+    await wait(addressWidget);
+    expect(t.widget<SelectableText>(addressWidget).data, created);
+    const recipient = String.fromEnvironment('RECIPIENT');
+    Future<BigInt> balance() async => BigInt.parse(
+        await network.chain('eth_getBalance', [recipient, 'latest']));
+    final before = await balance();
+    await network.chain('anvil_setBalance', [created, '0xde0b6b3a7640000']);
+    await send();
+    expect(
+        await network.chain('eth_getCode', [created, 'latest']), isNot('0x'));
+    expect(await balance() - before, BigInt.from(1000000000000000));
+    debugPrint('NEW_ETHLABS_WALLET_CONFIRMED');
+    for (final profile in ['backup', 'restore', 'new', 'new-restore']) {
       final store = _Store('$ns/$profile');
       await store.delete('equalflow/ethlabs/v1/backup');
       await store.delete('pqcwallet/pin-sha256');

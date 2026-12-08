@@ -155,13 +155,14 @@ class Transfer {
   final Rpc bundler;
   Transfer(this.chain, this.bundler);
 
-  Future<void> checkAccount(Account account) async {
+  Future<void> checkAccount(Account account, {String? atBlock}) async {
     if (BigInt.parse(await chain('eth_chainId', [])) !=
         BigInt.from(localChain)) {
       throw StateError('Connect the local development network.');
     }
     final code =
-        await chain('eth_getCode', [account.factory, 'latest']) as String;
+        await chain('eth_getCode', [account.factory, atBlock ?? 'latest'])
+            as String;
     if ('0x${_hash(code)}' != factoryCodeHash) {
       throw StateError('Incorrect local account factory.');
     }
@@ -192,7 +193,8 @@ class Transfer {
         BigInt.parse(_addr(recipient), radix: 16) == BigInt.zero) {
       throw const FormatException('Invalid transfer.');
     }
-    await checkAccount(account);
+    final block = await chain('eth_blockNumber', []) as String;
+    await checkAccount(account, atBlock: block);
     if (BigInt.parse(await bundler('eth_chainId', [])) !=
         BigInt.from(localChain)) {
       throw StateError('Connect the local bundler.');
@@ -201,12 +203,9 @@ class Transfer {
     if (!supported.any((a) => a.toString().toLowerCase() == entryPoint)) {
       throw StateError('EntryPoint v0.9 unavailable.');
     }
-    final nonce = await _nonce(account.address, 'latest');
+    final nonce = await _nonce(account.address, block);
     final undeployed =
-        await chain('eth_getCode', [account.address, 'latest']) == '0x';
-    if (undeployed && account.factoryData.isEmpty) {
-      throw StateError('The restored wallet is no longer deployed.');
-    }
+        await chain('eth_getCode', [account.address, block]) == '0x';
     final fields = <String, String>{
       'sender': account.address,
       'nonce': _qty(nonce),

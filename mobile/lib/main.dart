@@ -11,22 +11,32 @@ import 'services/secure_storage.dart';
 import 'theme/theme.dart';
 import 'ui/dialogs/pin_dialog.dart';
 
-void main() => runApp(MaterialApp(
-    theme: cyberpunkTheme(),
-    home: WalletPage(
-      store: SecureStorage.instance,
-      network: localNetwork(),
-      factory: const String.fromEnvironment('PQ_FACTORY'),
-    )));
+const _originalBackup = 'equalflow/pq/v1/phrase';
+const _ethlabsBackup = 'equalflow/ethlabs/v1/backup';
 
-Transfer localNetwork() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final store = SecureStorage.instance;
+  final legacy = !const bool.fromEnvironment('ETHLABS', defaultValue: true) ||
+      (await store.read(_ethlabsBackup) == null &&
+          await store.read(_originalBackup) != null);
+  runApp(MaterialApp(
+      theme: cyberpunkTheme(),
+      home: WalletPage(
+        store: store,
+        network: await localNetwork(legacy: legacy),
+        factory: const String.fromEnvironment('PQ_FACTORY'),
+      )));
+}
+
+Future<Transfer> localNetwork({bool legacy = false}) async {
   final chain =
       localRpc(const int.fromEnvironment('CHAIN_PORT', defaultValue: 8545));
   final bundler = localRpc(const int.fromEnvironment('BUNDLER_PORT',
       defaultValue: int.fromEnvironment('ALTO_PORT', defaultValue: 4337)));
-  return const bool.fromEnvironment('ETHLABS')
-      ? EthlabsTransfer(chain, bundler)
-      : Transfer(chain, bundler);
+  if (legacy) return Transfer(chain, bundler);
+  return EthlabsTransfer(chain, bundler,
+      EthlabsRelease(await rootBundle.loadString(ethlabsReleaseAsset)));
 }
 
 class WalletPage extends StatefulWidget {
@@ -44,8 +54,6 @@ class WalletPage extends StatefulWidget {
 
 class _WalletPageState extends State<WalletPage> {
   bool get _ethlabs => widget.network is EthlabsTransfer;
-  static const _originalBackup = 'equalflow/pq/v1/phrase';
-  static const _ethlabsBackup = 'equalflow/ethlabs/v1/backup';
   String get backupKey => _ethlabs ? _ethlabsBackup : _originalBackup;
   final _recipient = TextEditingController(), _amount = TextEditingController();
   Account? _account;
@@ -197,17 +205,20 @@ class _WalletPageState extends State<WalletPage> {
       phrase = await _phraseDialog(
           action == 'Create wallet' ? bip39.generateMnemonic() : null);
       if (phrase == null || !mounted) return;
-      if (_ethlabs) {
+      if (_ethlabs && action == 'Restore wallet') {
         String entered = '';
         address = await showDialog<String>(
             context: context,
             builder: (ctx) => AlertDialog(
-                    title: const Text('Original wallet address'),
+                    title: const Text('Restore account address'),
                     content: TextField(
                         key: const Key('restore-address'),
                         onChanged: (v) => entered = v.trim(),
                         decoration: const InputDecoration(
-                            labelText: 'Deployed Ethlabs account')),
+                            labelText:
+                                'Original address (required after rotation)',
+                            helperText:
+                                'Leave blank to derive the initial address.')),
                     actions: [
                       TextButton(
                           onPressed: () => Navigator.pop(ctx),
@@ -217,14 +228,16 @@ class _WalletPageState extends State<WalletPage> {
                           child: const Text('Open account'))
                     ]));
         if (address == null) return;
+        if (address.isEmpty) address = null;
       }
     }
     final keys = await PqKeys.restore(phrase);
     final account = _ethlabs
-        ? EthlabsAccount(address!, keys.publicKey)
+        ? await (widget.network as EthlabsTransfer)
+            .open(keys.publicKey, originalAddress: address)
         : Account.predict(keys, widget.factory,
             await rootBundle.loadString('assets/pq-account.hex'));
-    await widget.network.checkAccount(account);
+    if (!_ethlabs) await widget.network.checkAccount(account);
     if (existing == null) {
       await widget.store.write(
           backupKey,
@@ -318,7 +331,7 @@ class _WalletPageState extends State<WalletPage> {
                     child: const Text('Prepare replacement key')),
               for (final action in [
                 'Unlock',
-                if (!_ethlabs) 'Create wallet',
+                'Create wallet',
                 'Restore wallet'
               ])
                 OutlinedButton(
