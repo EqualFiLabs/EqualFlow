@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise a dual-signed native transfer through EntryPoint v0.9."""
+"""Exercise a leanSPHINCS-signed native transfer through EntryPoint v0.9."""
 import hashlib
 import json
 from pathlib import Path
@@ -12,7 +12,7 @@ from alto_local import RpcError, chain, strict_alto
 from urllib.request import urlopen
 
 from pq_common import (CONTRACTS, build, check, compile_contract, encode, install_fixture,
-                       local_chain, mined_receipt, mnemonic_file, output)
+                       local_chain, mined_receipt, output)
 
 EP = "0x433709009B8330FDa32311DF1C2AFA402eD8D009"
 CREATOR = "0x0A630a99Df908A81115A3022927Be82f9299987e"
@@ -53,16 +53,15 @@ def packed(op):
                            pair("maxPriorityFeePerGas", "maxFeePerGas"), "0x", op["signature"]]) + ")"
 
 
-def signed(rpc, cli, directory, mnemonic, op):
+def signed(rpc, cli, directory, op):
     digest = query(rpc, f"getUserOpHash({PACKED})", packed(op))
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         sig = Path(tmp) / "sig"
         subprocess.run([cli, "sign", "--key", directory / "key", "--digest", digest, "--out", sig], check=True)
         subprocess.run([cli, "verify", "--public-key", directory / "pk", "--digest", digest, "--signature", sig],
                        check=True)
-        ec = output(["cast", "wallet", "sign", "--no-hash", "--mnemonic", mnemonic, digest])
-        signature = ec + sig.read_bytes().hex()
-    check(len(bytes.fromhex(signature[2:])) == 7805, "hybrid signature length")
+        signature = "0x" + sig.read_bytes().hex()
+    check(len(bytes.fromhex(signature[2:])) == 7740, "incorrect leanSPHINCS signature length")
     return {**op, "signature": signature}, digest
 
 
@@ -126,12 +125,12 @@ def simulate_success(rpc, final, digest, beneficiary, executor):
     print(f"Final operation {digest} simulated successfully at nonce {nonce}", flush=True)
 
 
-def prove_policy_rejection(rpc, bundler, executor, directory, cli, mnemonic, op, owner, args, beneficiary):
+def prove_policy_rejection(rpc, bundler, executor, directory, cli, op, recipient, args, beneficiary):
     artifact = compile_contract(directory, CONTRACTS / "test/fixtures/BlockNumberPolicyAccount.sol")
     probe = install_fixture(rpc, rpc("eth_accounts")[4], artifact["bytecode"]["object"] + args[2:])
     rpc("anvil_setBalance", probe, hex(2 * 10**18))
-    before = snapshot(rpc, probe, owner)
-    signed_probe, digest = signed(rpc, cli, directory, mnemonic, {**op, "sender": probe, "nonce": hex(before[0])})
+    before = snapshot(rpc, probe, recipient)
+    signed_probe, digest = signed(rpc, cli, directory, {**op, "sender": probe, "nonce": hex(before[0])})
     simulate_success(rpc, signed_probe, digest, beneficiary, executor)
     try:
         bundler("eth_sendUserOperation", signed_probe, EP)
@@ -141,37 +140,35 @@ def prove_policy_rejection(rpc, bundler, executor, directory, cli, mnemonic, op,
         print(f"Strict policy control: {error.code} {error}", flush=True)
     else:
         raise RuntimeError("Alto admitted the block-number policy control")
-    check(snapshot(rpc, probe, owner) == before, "state changed on policy rejection")
+    check(snapshot(rpc, probe, recipient) == before, "state changed on policy rejection")
 
 
 def smoke(rpc, directory, cli, artifact, container_id=None):
     executor, creator, beneficiary = rpc("eth_accounts")[:3]
     install_entrypoint(rpc)
-    mnemonic = mnemonic_file(directory)
-    owner = output(["cast", "wallet", "address", "--mnemonic", mnemonic])
     subprocess.run([cli, "keygen", "--key", directory / "key", "--public-key", directory / "pk"], check=True)
     pk = "0x" + (directory / "pk").read_bytes().hex()
-    args = output(["cast", "abi-encode", "f(address,address,bytes32)", EP, owner, pk])
+    recipient = "0x" + pk[-40:]
+    args = output(["cast", "abi-encode", "f(address,bytes32)", EP, pk])
     account = install_fixture(rpc, creator, artifact["bytecode"]["object"] + args[2:])
     rpc("anvil_setBalance", account, hex(2*10**18))
-    before = snapshot(rpc, account, owner)
-    op = {"sender": account, "nonce": hex(before[0]), "callData": encode("transfer(address,uint256)", owner, AMOUNT),
+    before = snapshot(rpc, account, recipient)
+    op = {"sender": account, "nonce": hex(before[0]), "callData": encode("transfer(address,uint256)", recipient, AMOUNT),
           "verificationGasLimit": hex(400000), "callGasLimit": hex(100000), "preVerificationGas": hex(350000),
           "maxFeePerGas": hex(3*10**9), "maxPriorityFeePerGas": hex(10**9), "signature": "0x"}
-    direct, digest = signed(rpc, cli, directory, mnemonic, op)
+    direct, digest = signed(rpc, cli, directory, op)
     data = encode(f"handleOps({PACKED}[],address)", "[" + packed(direct) + "]", beneficiary)
     tx = rpc("eth_sendTransaction", {"from": executor, "to": EP, "gas": hex(2_000_000), "data": data})
     print("EntryPoint v0.9 direct", flush=True)
-    verify_transfer(rpc, mined_receipt(rpc, tx), direct, digest, owner, before, executor)
+    verify_transfer(rpc, mined_receipt(rpc, tx), direct, digest, recipient, before, executor)
 
     if container_id:
         with strict_alto(directory, container_id, rpc, EP) as (bundler, bundler_executor):
-            submit_via_alto(rpc, bundler, bundler_executor, directory, cli, mnemonic, op, owner,
-                            beneficiary, direct["signature"][:132])
-            prove_policy_rejection(rpc, bundler, bundler_executor, directory, cli, mnemonic, op, owner, args, beneficiary)
+            submit_via_alto(rpc, bundler, bundler_executor, directory, cli, op, recipient, beneficiary)
+            prove_policy_rejection(rpc, bundler, bundler_executor, directory, cli, op, recipient, args, beneficiary)
 
 
-def submit_via_alto(rpc, bundler, bundler_executor, directory, cli, mnemonic, op, owner, beneficiary, prior_ec):
+def submit_via_alto(rpc, bundler, bundler_executor, directory, cli, op, recipient, beneficiary):
     def reject(label, invalid, expected_state, reason):
         try:
             bundler("eth_sendUserOperation", invalid, EP)
@@ -184,18 +181,18 @@ def submit_via_alto(rpc, bundler, bundler_executor, directory, cli, mnemonic, op
             print(f"{label}: RPC rejection {e.code}: {str(e)[:180]}", flush=True)
         else:
             raise RuntimeError(f"Alto accepted {label}")
-        check(snapshot(rpc, account, owner) == expected_state, f"state changed on {label}")
+        check(snapshot(rpc, account, recipient) == expected_state, f"state changed on {label}")
 
     account = op["sender"]
-    before = snapshot(rpc, account, owner)
+    before = snapshot(rpc, account, recipient)
     op.update(nonce=hex(before[0]), **bundler("pimlico_getUserOperationGasPrice")["fast"])
-    provisional, _ = signed(rpc, cli, directory, mnemonic, op)
+    provisional, _ = signed(rpc, cli, directory, op)
     estimates = bundler("eth_estimateUserOperationGas", provisional, EP)
     for field in ("preVerificationGas", "verificationGasLimit", "callGasLimit"):
-        # Estimation can change signed fields and take the cheap ECDSA failure path.
-        # Keep the directly exercised budgets as floors for the final dual-signed operation.
+        # Estimation can change signed fields and shorten the invalid-proof path.
+        # Keep the directly exercised budgets as floors for the final leanSPHINCS-signed operation.
         op[field] = hex(max(int(op[field], 16), int(estimates[field], 16) * 12 // 10 + 2000))
-    final, digest = signed(rpc, cli, directory, mnemonic, op)
+    final, digest = signed(rpc, cli, directory, op)
     print("Alto gas estimates", estimates, flush=True)
 
     simulate_success(rpc, final, digest, beneficiary, bundler_executor)
@@ -210,27 +207,26 @@ def submit_via_alto(rpc, bundler, bundler_executor, directory, cli, mnemonic, op
           and int(result["nonce"], 16) == before[0], "missing or mismatched Alto receipt")
     receipt = mined_receipt(rpc, result["receipt"]["transactionHash"])
     print("EntryPoint v0.9 via strict Alto", flush=True)
-    cost, used = verify_transfer(rpc, receipt, final, digest, owner, before, bundler_executor)
+    cost, used = verify_transfer(rpc, receipt, final, digest, recipient, before, bundler_executor)
     check(cost == int(result["actualGasCost"], 16) and used == int(result["actualGasUsed"], 16),
           "bundler receipt disagrees with EntryPoint event")
-    settled = snapshot(rpc, account, owner)
+    settled = snapshot(rpc, account, recipient)
     reject("included nonce replay", final, settled, "nonce")
     # Test authorization at the next valid nonce so replay rejection cannot mask a signature error.
-    final, _ = signed(rpc, cli, directory, mnemonic, {**op, "nonce": hex(settled[0])})
+    final, _ = signed(rpc, cli, directory, {**op, "nonce": hex(settled[0])})
     signature = final["signature"]
     reject("changed recipient", {**final, "callData": encode("transfer(address,uint256)", beneficiary, AMOUNT)}, settled, "signature")
-    reject("changed amount", {**final, "callData": encode("transfer(address,uint256)", owner, AMOUNT+1)}, settled, "signature")
-    reject("ECDSA invalid", {**final, "signature": prior_ec + signature[132:]}, settled, "signature")
+    reject("changed amount", {**final, "callData": encode("transfer(address,uint256)", recipient, AMOUNT+1)}, settled, "signature")
+    reject("malformed legacy envelope", {**final, "signature": "0x" + "00"*65 + signature[2:]}, settled, "signature")
     reject("leanSPHINCS invalid", {**final, "signature": signature[:-2] + f"{int(signature[-2:],16)^1:02x}"}, settled, "signature")
-    reject("missing ECDSA", {**final, "signature": "0x" + signature[132:]}, settled, "signature")
-    reject("missing leanSPHINCS", {**final, "signature": signature[:132]}, settled, "signature")
+    reject("missing signature", {**final, "signature": "0x"}, settled, "signature")
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="equalflow-v09-") as tmp:
         directory = Path(tmp)
         cli, _ = build(directory)
-        artifact = compile_contract(directory, CONTRACTS / "contracts/hybrid/HybridTransferAccountV09.sol")
+        artifact = compile_contract(directory, CONTRACTS / "contracts/pq/PqTransferAccountV09.sol")
         if sys.argv[1:] == ["--direct"]:
             with local_chain(directory) as rpc:
                 smoke(rpc, directory, cli, artifact)

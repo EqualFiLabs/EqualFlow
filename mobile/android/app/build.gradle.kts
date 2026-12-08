@@ -46,7 +46,7 @@ dependencies {
 
 // Build the signer for normal Flutter runs and APK builds as well as device tests.
 val ndkDirectory = androidComponents.sdkComponents.ndkDirectory
-val signer = tasks.register<Exec>("buildHybridSigner") {
+val signer = tasks.register<Exec>("buildPqSigner") {
     val repo = rootProject.projectDir.resolve("../..")
     workingDir(repo)
     commandLine(repo.resolve("scripts/mobile-android-signer").absolutePath)

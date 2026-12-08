@@ -3,12 +3,10 @@ import 'dart:ffi';
 import 'dart:isolate';
 import 'dart:typed_data';
 
-import 'package:bip32/bip32.dart' as bip32;
 import 'package:bip39/bip39.dart' as bip39;
 import 'package:crypto/crypto.dart';
 import 'package:ffi/ffi.dart';
 import 'package:web3dart/crypto.dart' as eth;
-import 'package:web3dart/web3dart.dart';
 
 typedef _KeyNative = Int32 Function(Pointer<Uint8>, Pointer<Uint8>);
 typedef _Key = int Function(Pointer<Uint8>, Pointer<Uint8>);
@@ -54,43 +52,19 @@ String word(BigInt value) {
   return value.toRadixString(16).padLeft(64, '0');
 }
 
-abstract interface class HybridSigner {
-  EthereumAddress get owner;
+abstract interface class PqSigner {
   String get publicKey;
   Future<String> sign(Uint8List digest);
 }
 
-// web3dart returns a minimally encoded public key; Ethereum hashes both 32-byte coordinates.
-bool matchesOwner(EthereumAddress owner, Uint8List digest, Uint8List raw) {
-  if (raw.length < 65 ||
-      digest.length != 32 ||
-      (raw[64] != 27 && raw[64] != 28)) {
-    return false;
-  }
-  final r = eth.bytesToUnsignedInt(raw.sublist(0, 32)),
-      s = eth.bytesToUnsignedInt(raw.sublist(32, 64));
-  if (s <= BigInt.zero ||
-      s >
-          BigInt.parse(
-              '7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0',
-              radix: 16)) {
-    return false;
-  }
-  final recovered = eth.ecRecover(digest, eth.MsgSignature(r, s, raw[64]));
-  final padded = Uint8List(64)..setRange(64 - recovered.length, 64, recovered);
-  return EthereumAddress.fromPublicKey(padded) == owner;
-}
-
-Future<bool> verifyHybrid(EthereumAddress owner, String publicKey,
-        Uint8List digest, String signature) =>
+Future<bool> verifyPq(String publicKey, Uint8List digest, String signature) =>
     Isolate.run(() {
       if (digest.length != 32 ||
-          !RegExp(r'^0x[0-9a-fA-F]{15610}$').hasMatch(signature)) {
+          !RegExp(r'^0x[0-9a-fA-F]{15480}$').hasMatch(signature)) {
         return false;
       }
       final raw = bytes(signature), pk = bytes(publicKey);
-      if (pk.length != 32 || (raw[64] != 27 && raw[64] != 28)) return false;
-      if (!matchesOwner(owner, digest, raw)) return false;
+      if (pk.length != 32) return false;
       final check = DynamicLibrary.open('libequalflow_mobile.so')
           .lookupFunction<_SignNative, _Sign>('equalflow_verify');
       return using((arena) {
@@ -99,45 +73,34 @@ Future<bool> verifyHybrid(EthereumAddress owner, String publicKey,
             sig = arena<Uint8>(7740);
         key.asTypedList(32).setAll(0, pk);
         message.asTypedList(32).setAll(0, digest);
-        sig.asTypedList(7740).setAll(0, raw.sublist(65));
+        sig.asTypedList(7740).setAll(0, raw);
         return check(key, message, sig) == 0;
       });
     });
 
-class HybridKeys implements HybridSigner {
-  @override
-  final EthereumAddress owner;
+class PqKeys implements PqSigner {
   @override
   final String publicKey;
-  final Uint8List _ec;
   final Uint8List _pq;
-  HybridKeys._(this.owner, this.publicKey, this._ec, this._pq);
+  PqKeys._(this.publicKey, this._pq);
 
-  static Future<HybridKeys> restore(String phrase) => Isolate.run(() {
+  static Future<PqKeys> restore(String phrase) => Isolate.run(() {
         final words = phrase.trim().split(RegExp(r'\s+')).join(' ');
         if (words.split(' ').length != 12 || !bip39.validateMnemonic(words)) {
           throw const FormatException('Enter a valid 12-word recovery phrase.');
         }
         final root = bip39.mnemonicToSeed(words);
         try {
-          final ec = bip32.BIP32
-              .fromSeed(root)
-              .derivePath("m/44'/60'/0'/0/0")
-              .privateKey!;
           final pq = Uint8List.fromList(Hmac(sha256, root)
               .convert(utf8.encode('EqualFlow/mobile/leanSPHINCS/c4474ed4/v1'))
               .bytes);
-          return HybridKeys._(
-              EthPrivateKey(ec).address, hex(_native(pq, null)), ec, pq);
+          return PqKeys._(hex(_native(pq, null)), pq);
         } finally {
           root.fillRange(0, root.length, 0);
         }
       });
 
   @override
-  Future<String> sign(Uint8List digest) => Isolate.run(() {
-        final pq = _native(_pq, digest);
-        final ec = eth.sign(digest, _ec);
-        return '0x${word(ec.r)}${word(ec.s)}${ec.v.toRadixString(16)}${hex(pq).substring(2)}';
-      });
+  Future<String> sign(Uint8List digest) =>
+      Isolate.run(() => hex(_native(_pq, digest)));
 }

@@ -10,7 +10,7 @@ import 'signer.dart';
 
 const entryPoint = '0x433709009b8330fda32311df1c2afa402ed8d009';
 const factoryCodeHash =
-    '0x910836d2de5566383209bcfe33246a770994673b58ac66eb5aba15fab48d7ed9';
+    '0x3850444d4457355414931e2834f1ff39f7b04beb403f286caf132d54799be5fd';
 const localChain = 31337;
 String _hash(String encoded) => hex(eth.keccak256(bytes(encoded))).substring(2);
 String _textHash(String text) =>
@@ -41,16 +41,13 @@ class Account {
   final String factoryData;
   Account._(this.address, this.factory, this.factoryData);
 
-  factory Account.predict(
-      HybridKeys keys, String factory, String creationCode) {
-    final owner = _addr(keys.owner.hex);
+  factory Account.predict(PqKeys keys, String factory, String creationCode) {
     final pk = keys.publicKey.substring(2);
-    final initHash =
-        _hash('${creationCode.trim()}${_addr(entryPoint)}$owner$pk');
+    final initHash = _hash('${creationCode.trim()}${_addr(entryPoint)}$pk');
     final predicted = _hash(
         'ff${EthereumAddress.fromHex(factory).hexNo0x}${word(BigInt.zero)}$initHash');
     return Account._('0x${predicted.substring(24)}', factory,
-        '${_selector('createAccount(address,bytes32)')}$owner$pk');
+        '${_selector('createAccount(bytes32)')}$pk');
   }
 }
 
@@ -149,13 +146,12 @@ class Transfer {
     });
   }
 
-  Future<void> submit(Operation op, HybridSigner signer,
+  Future<void> submit(Operation op, PqSigner signer,
       Future<void> Function(Operation signed) beforeSubmission) async {
     final digest = op.digest;
     final signature = await signer.sign(bytes(digest));
-    if (!await verifyHybrid(
-        signer.owner, signer.publicKey, bytes(digest), signature)) {
-      throw StateError('Both signatures are required.');
+    if (!await verifyPq(signer.publicKey, bytes(digest), signature)) {
+      throw StateError('Invalid leanSPHINCS signature.');
     }
     final signed = Operation({...op.fields, 'signature': signature});
     await beforeSubmission(signed);

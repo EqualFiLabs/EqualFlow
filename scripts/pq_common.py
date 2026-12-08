@@ -148,12 +148,3 @@ def install_fixture(rpc, creator, init):
             root = addr
     check(root is not None, "missing constructed account")
     return root
-
-
-
-def mnemonic_file(directory):
-    mnemonic = json.loads(output(["cast", "wallet", "new-mnemonic", "--json", "--accounts", "0"]))["data"]["mnemonic"]
-    path = directory / "ecdsa-mnemonic"
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
-        f.write(mnemonic)
-    return str(path)

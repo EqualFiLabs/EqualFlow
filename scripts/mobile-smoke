@@ -25,14 +25,14 @@ with tempfile.TemporaryDirectory(prefix='equalflow-mobile-') as tmp, chain() as 
     directory = Path(tmp)
     ep = v09['EP']
     v09['install_entrypoint'](rpc)
-    artifact = compile_contract(directory, CONTRACTS / 'contracts/hybrid/HybridAccountFactory.sol')
-    account_artifact = compile_contract(directory, CONTRACTS / 'contracts/hybrid/HybridTransferAccountV09.sol')
-    check((ROOT / 'mobile/assets/hybrid-account.hex').read_text().strip() == account_artifact['bytecode']['object'],
+    artifact = compile_contract(directory, CONTRACTS / 'contracts/pq/PqAccountFactory.sol')
+    account_artifact = compile_contract(directory, CONTRACTS / 'contracts/pq/PqTransferAccountV09.sol')
+    check((ROOT / 'mobile/assets/pq-account.hex').read_text().strip() == account_artifact['bytecode']['object'],
           'Mobile account creation code differs from the pinned build')
     factory = install_fixture(rpc, rpc('eth_accounts')[1], artifact['bytecode']['object'])
     with strict_alto(directory, ident, rpc, ep):
         ports = [output(['docker', 'port', ident, str(p) + '/tcp']).split(':')[-1] for p in [8545, 4337]]
-        defines = [f'--dart-define={k}={v}' for k, v in zip(['CHAIN_PORT', 'ALTO_PORT', 'HYBRID_FACTORY'],
+        defines = [f'--dart-define={k}={v}' for k, v in zip(['CHAIN_PORT', 'ALTO_PORT', 'PQ_FACTORY'],
                                                               [*ports, factory])]
         if args.host_test:
             messages = output(['cargo', 'build', '--release', '--locked', '-p', 'equalflow-mobile',
@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='equalflow-mobile-') as tmp, chain() as 
                     print(f'Local Anvil RPC port {ports[0]}. Fund the receive address with disposable ETH.', flush=True)
                     command = ['flutter', 'run']
                 else:
-                    command = ['flutter', 'test', 'integration_test/hybrid_eth_test.dart']
+                    command = ['flutter', 'test', 'integration_test/pq_eth_test.dart']
                 subprocess.run([*command, '-d', args.device, *defines], cwd=ROOT / 'mobile', check=True)
             finally:
                 for endpoint in forwards:
