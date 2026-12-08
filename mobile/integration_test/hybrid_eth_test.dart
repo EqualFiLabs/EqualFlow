@@ -49,12 +49,23 @@ void main() {
         localRpc(const int.fromEnvironment('ALTO_PORT')));
     final id = DateTime.now().microsecondsSinceEpoch;
     const factory = String.fromEnvironment('HYBRID_FACTORY');
+    var bundlerOffline = false;
+    final deviceNetwork = Transfer(network.chain, (method, params) async {
+      if (bundlerOffline) throw StateError('Bundler offline');
+      final result = await network.bundler(method, params);
+      if (method == 'eth_sendUserOperation') {
+        // Simulate loss of the response after the real bundler accepted the operation.
+        bundlerOffline = true;
+        throw StateError('Submission response lost');
+      }
+      return result;
+    });
     Future<void> boot(String namespace) async {
       await tester.pumpWidget(MaterialApp(
           home: WalletPage(
               key: ValueKey(namespace),
               store: _TestStorage(namespace),
-              network: network,
+              network: deviceNetwork,
               factory: factory)));
       await tester.pumpAndSettle();
     }
@@ -124,6 +135,19 @@ void main() {
             of: find.byType(AlertDialog), matching: find.byType(TextField)),
         '735192');
     await tap('Unlock');
+    await waitFor(find
+        .text('Wallet action incomplete. Check the local network and signer.'));
+    await tap('Lock');
+    await tap('Unlock');
+    await waitFor(find.text('Enter wallet PIN'));
+    await tester.enterText(
+        find.descendant(
+            of: find.byType(AlertDialog), matching: find.byType(TextField)),
+        '735192');
+    await tap('Unlock');
+    await waitFor(find.byKey(const Key('receive-address')));
+    expect(address(), original);
+    await tap('Check receipt');
     for (var i = 0; i < 240; i++) {
       await tester.pump(const Duration(milliseconds: 250));
       if (find.text('Transfer confirmed.').evaluate().isNotEmpty) break;

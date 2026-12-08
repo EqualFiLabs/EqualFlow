@@ -161,7 +161,7 @@ class _WalletPageState extends State<WalletPage> {
     final keys = await HybridKeys.restore(phrase);
     final account = Account.predict(keys, widget.factory,
         await rootBundle.loadString('assets/hybrid-account.hex'));
-    await widget.network.checkNetwork(account);
+    await widget.network.checkAccount(account);
     if (existing == null) await widget.store.write(backupKey, phrase);
     final saved = await widget.store.read(_pendingKey(account));
     _pending = saved == null

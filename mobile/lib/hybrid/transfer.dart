@@ -99,16 +99,10 @@ class Transfer {
   final Rpc bundler;
   Transfer(this.chain, this.bundler);
 
-  Future<void> checkNetwork(Account account) async {
-    for (final rpc in [chain, bundler]) {
-      if (BigInt.parse(await rpc('eth_chainId', [])) !=
-          BigInt.from(localChain)) {
-        throw StateError('Connect the local development network.');
-      }
-    }
-    final supported = await bundler('eth_supportedEntryPoints', []) as List;
-    if (!supported.any((a) => a.toString().toLowerCase() == entryPoint)) {
-      throw StateError('EntryPoint v0.9 unavailable.');
+  Future<void> checkAccount(Account account) async {
+    if (BigInt.parse(await chain('eth_chainId', [])) !=
+        BigInt.from(localChain)) {
+      throw StateError('Connect the local development network.');
     }
     final code =
         await chain('eth_getCode', [account.factory, 'latest']) as String;
@@ -124,7 +118,15 @@ class Transfer {
         BigInt.parse(_addr(recipient), radix: 16) == BigInt.zero) {
       throw const FormatException('Invalid transfer.');
     }
-    await checkNetwork(account);
+    await checkAccount(account);
+    if (BigInt.parse(await bundler('eth_chainId', [])) !=
+        BigInt.from(localChain)) {
+      throw StateError('Connect the local bundler.');
+    }
+    final supported = await bundler('eth_supportedEntryPoints', []) as List;
+    if (!supported.any((a) => a.toString().toLowerCase() == entryPoint)) {
+      throw StateError('EntryPoint v0.9 unavailable.');
+    }
     final nonce = await _nonce(account.address, 'latest');
     final undeployed =
         await chain('eth_getCode', [account.address, 'latest']) == '0x';
