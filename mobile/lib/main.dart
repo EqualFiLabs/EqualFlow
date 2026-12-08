@@ -180,7 +180,7 @@ class _WalletPageState extends State<WalletPage> {
 
   Future<void> _open(String action) async {
     if (!_ethlabs && !RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(widget.factory)) {
-      _status = 'Configure the local account factory to open your wallet.';
+      _status = 'Open this wallet with the original EqualFlow local launcher.';
       return;
     }
     if (!await _authenticate(allowSetup: action != 'Unlock') || !mounted) {
