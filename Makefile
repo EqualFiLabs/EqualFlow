@@ -13,3 +13,7 @@ pq-bundler-smoke:
 .PHONY: pq-mobile-smoke
 pq-mobile-smoke:
 	@python3 -B scripts/mobile-smoke --device "$(DEVICE)"
+
+.PHONY: pq-bundler-compat
+pq-bundler-compat:
+	@python3 -B scripts/pq-bundler-compat

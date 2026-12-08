@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Compare the pinned stock Rundler's RPC decisions with ERC-7562 LIM-010 on Prague."""
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import time
+from types import SimpleNamespace
+from urllib.request import urlopen
+
+from alto_local import RpcError, chain, container, endpoint, wait_ready
+from pq_common import CONTRACTS, ROOT, build, check, compile_contract, encode, install_fixture, mined_receipt, output
+
+v09 = SimpleNamespace(**runpy.run_path(str(ROOT / "scripts/pq-bundler-smoke")))
+RUNDLER = "alchemyplatform/rundler@sha256:ffdc5fca2d5566152af6fe96f88c50a4cf22ce88852bb626c591d3e8ea426178"
+FACTORY_RELEASE = "https://raw.githubusercontent.com/eth-infinitism/account-abstraction/b36a1ed52ae00da6f8a4c8d50181e2877e4fa410/deployments/ethereum/SimpleAccountFactory.json"
+SIZE_LIMIT = 8192
+
+
+@contextmanager
+def stock_rundler(directory, ident, rpc):
+    wallet = json.loads(output(["cast", "wallet", "new", "--json"]))["data"][0]
+    rpc("anvil_setBalance", wallet["address"], hex(3 * 10**18))
+    # Disposable executor credential. Docker reads it from a private file.
+    env = directory / "rundler.env"
+    env.touch(mode=0o600)
+    env.write_text("SIGNER_PRIVATE_KEYS=" + wallet["private_key"] + "\n")
+    chain_id = rpc("eth_chainId")
+    with container("--network", "container:" + ident, "--env-file", str(env),
+                   "-e", "CHAIN_ID=" + str(int(chain_id, 16)), RUNDLER, "node",
+                   "--network", "dev", "--node_http", "http://127.0.0.1:8545",
+                   "--rpc.port", "4337", "--enabled_entry_points", "v0.9") as node:
+        bundler = endpoint(ident, 4337)
+        check(wait_ready(bundler, node) == chain_id, "unexpected bundler chain ID")
+        supported = bundler("eth_supportedEntryPoints")
+        check([str(x).lower() for x in supported] == [v09.EP.lower()], "unexpected supported EntryPoints")
+        print(f"stock={RUNDLER} chain={int(chain_id, 16)} entrypoints={supported}", flush=True)
+        yield bundler, wallet["address"]
+
+
+def control_account(directory, rpc, creator):
+    with urlopen(FACTORY_RELEASE, timeout=45) as response:
+        init = json.load(response)["bytecode"]
+    check(hashlib.sha256(bytes.fromhex(init[2:])).hexdigest() ==
+          "4d64e939a1a98c0977899199545b6b90962eaee1ea0315017e1ff2a258a20899", "control factory pin mismatch")
+    factory = install_fixture(rpc, creator, init + v09.EP[2:].zfill(64))
+    output(["cast", "wallet", "new", directory, "control", "--unsafe-password", ""], stderr=subprocess.STDOUT)
+    keystore = directory / "control"
+    owner = output(["cast", "wallet", "address", "--keystore", keystore, "--password", ""])
+    sender = predicted(rpc, factory, encode("getAddress(address,uint256)", owner, 0))
+    return sender, {"factory": factory, "factoryData": encode("createAccount(address,uint256)", owner, 0)}, keystore
+
+
+def predicted(rpc, factory, data):
+    return "0x" + rpc("eth_call", {"to": factory, "data": data}, "latest")[-40:]
+
+
+def gas_estimate(bundler, label, partial, dummy):
+    try:
+        quote = bundler("eth_estimateUserOperationGas", {**partial, "signature": dummy}, v09.EP)
+    except RpcError as err:
+        print(f"{label} estimate rejected: {err.code} {err}", flush=True)
+        return None
+    gas = {k: int(quote[k], 16) for k in ("verificationGasLimit", "callGasLimit", "preVerificationGas")}
+    check(all(v > 0 for v in gas.values()), "invalid gas quote")
+    print(f"{label} estimate={gas}", flush=True)
+    return gas
+
+
+def sign_control(keystore, digest):
+    return output(["cast", "wallet", "sign", "--no-hash", "--keystore", keystore, "--password", "", digest])
+
+
+def attempt(directory, rpc, bundler, executor, cli, label, partial, keystore, recipient, regressions):
+    before = v09.snapshot(rpc, partial["sender"], recipient)
+    control = keystore is not None
+    # OpenZeppelin ECDSA.recover reverts for off-curve r/s. A signature of a
+    # different digest reaches the normal invalid-signature return in SimpleAccount.
+    dummy = sign_control(keystore, "0x" + "00" * 32) if control else "0x" + "ff" * 7740
+    gas = gas_estimate(bundler, label, partial, dummy)
+    # Estimate and admission are separate observations. If estimation rejects,
+    # submit an independently simulated operation with the exercised fixture budgets.
+    verification = 475000 if "factory" in partial else 400000
+    gas_fields = {"verificationGasLimit": verification, "callGasLimit": 100000, "preVerificationGas": 350000}
+    if gas:
+        gas_fields = {**gas, "verificationGasLimit": min(499999, gas["verificationGasLimit"] + (4000 if control else 68000))}
+    fields = {**partial, **{k: hex(v) for k, v in gas_fields.items()}, "signature": "0x"}
+    if control:
+        digest = v09.query(rpc, f"getUserOpHash({v09.PACKED})", v09.packed(fields))
+        signature = sign_control(keystore, digest)
+        signed = {**fields, "signature": signature}
+    else:
+        signed, digest = v09.signed(rpc, cli, directory, fields)
+    encoded = output(["cast", "abi-encode", f"f({v09.PACKED})", v09.packed(signed)])
+    size = len(bytes.fromhex(encoded[2:]))
+    print(f"{label} abi_bytes={size} LIM-010={'pass' if size <= SIZE_LIMIT else 'exceeds'} signed_gas={gas_fields}", flush=True)
+    expected_size = {"control": 800, "first": 8352, "repeat": 8288}[label]
+    check(size == expected_size, f"{label} encoding changed from {expected_size} to {size} bytes")
+    if gas is None:
+        check(not control, "small control failed estimation")
+        regressions.append(f"{label} estimation rejected")
+    v09.simulate_success(rpc, signed, digest, executor, executor)
+    try:
+        accepted = bundler("eth_sendUserOperation", signed, v09.EP)
+    except RpcError as err:
+        print(f"{label} admission rejected: {err.code} {err}", flush=True)
+        check(not control, "stock bundler rejected small control")
+        check(v09.snapshot(rpc, partial["sender"], recipient) == before, "state changed after rejection")
+        regressions.append(f"{label} admission rejected")
+        return signed
+    check(accepted == digest, "unexpected operation hash")
+    for _ in range(90):
+        result = bundler("eth_getUserOperationReceipt", digest)
+        if result:
+            break
+        time.sleep(0.5)
+    check(result and result["success"] is True and result["userOpHash"] == digest
+          and result["sender"].lower() == signed["sender"].lower()
+          and result["entryPoint"].lower() == v09.EP.lower()
+          and int(result["nonce"], 16) == before[0], "admitted operation did not settle")
+    receipt = mined_receipt(rpc, result["receipt"]["transactionHash"])
+    cost, used = v09.verify_transfer(rpc, receipt, signed, digest, recipient, before, executor)
+    check(cost == int(result["actualGasCost"], 16) and used == int(result["actualGasUsed"], 16),
+          "bundler receipt disagrees with EntryPoint")
+    check(cost <= sum(gas_fields.values()) * int(partial["maxFeePerGas"], 16), "fee exceeded signed maximum")
+    print(f"{label} admission=accepted settlement=confirmed", flush=True)
+    return None
+
+
+def run(directory, rpc, bundler, executor, cli, artifact):
+    regressions = []
+    creator, beneficiary, recipient = rpc("eth_accounts")[1:4]
+    control, creation, key = control_account(directory, rpc, creator)
+    rpc("anvil_setBalance", control, hex(2 * 10**18))
+    prices = {"maxFeePerGas": hex(5 * 10**9), "maxPriorityFeePerGas": hex(2 * 10**9)}
+    attempt(directory, rpc, bundler, executor, cli, "control",
+            {**prices, **creation, "sender": control, "nonce": "0x0",
+             "callData": encode("execute(address,uint256,bytes)", recipient, v09.AMOUNT, "0x")}, key, recipient, regressions)
+    subprocess.run([cli, "keygen", "--key", directory / "key", "--public-key", directory / "pk"], check=True)
+    pk = "0x" + (directory / "pk").read_bytes().hex()
+    factory = install_fixture(rpc, beneficiary, artifact["bytecode"]["object"])
+    sender = predicted(rpc, factory, encode("getAddress(bytes32)", pk))
+    rpc("anvil_setBalance", sender, hex(2 * 10**18))
+    for first in (True, False):
+        check((rpc("eth_getCode", sender, "latest") == "0x") == first, "unexpected sender deployment state")
+        op = {**prices, "sender": sender, "nonce": hex(int(not first)),
+              "callData": encode("transfer(address,uint256)", recipient, v09.AMOUNT)}
+        if first:
+            op.update(factory=factory, factoryData=encode("createAccount(bytes32)", pk))
+        rejected = attempt(directory, rpc, bundler, executor, cli, "first" if first else "repeat", op, None, recipient, regressions)
+        if first and rejected:
+            print("Preparing repeat fixture by directly executing the rejected first operation on local EntryPoint.", flush=True)
+            data = encode(f"handleOps({v09.PACKED}[],address)", "[" + v09.packed(rejected) + "]", beneficiary)
+            before = v09.snapshot(rpc, sender, recipient)
+            tx = rpc("eth_sendTransaction", {"from": creator, "to": v09.EP, "gas": hex(2000000), "data": data})
+            digest = v09.query(rpc, f"getUserOpHash({v09.PACKED})", v09.packed(rejected))
+            v09.verify_transfer(rpc, mined_receipt(rpc, tx), rejected, digest, recipient, before, creator)
+
+    check(not regressions, "pinned Rundler behavior changed: " + ", ".join(regressions))
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="equalflow-compat-") as work:
+        directory = Path(work)
+        cli, _ = build(directory)
+        artifact = compile_contract(directory, CONTRACTS / "contracts/pq/PqAccountFactory.sol")
+        with chain() as (ident, rpc):
+            v09.install_entrypoint(rpc)
+            with stock_rundler(directory, ident, rpc) as (bundler, executor):
+                run(directory, rpc, bundler, executor, cli, artifact)
