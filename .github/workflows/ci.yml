@@ -115,7 +115,7 @@ jobs:
         run: |
           rustup target add armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
           cargo install cargo-ndk --locked --version 4.1.2
-          sdkmanager "ndk;28.2.13676358"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
       - name: Enable runner KVM
         run: sudo chmod a+rw /dev/kvm
       - name: Create, restore and transfer through strict Alto
