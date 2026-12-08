@@ -12,11 +12,16 @@ from pq_common import ROOT, check, encode, mined_receipt, output
 v09 = SimpleNamespace(**runpy.run_path(str(ROOT / "scripts/pq-bundler-smoke")))
 ZERO = "0x" + "00" * 20
 RELEASE = json.loads((ROOT / "mobile/assets/ethlabs-release.json").read_text())
+IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+
+
+def runtime_hash(code):
+    return output(["cast", "keccak", code])
 
 
 def check_release_contract(rpc, address, record):
     check(address.lower() == record["address"]
-          and output(["cast", "keccak", rpc("eth_getCode", address, "latest")]) == record["runtimeKeccak"],
+          and runtime_hash(rpc("eth_getCode", address, "latest")) == record["runtimeKeccak"],
           "contract does not match EqualFlow release manifest")
 
 
@@ -28,14 +33,23 @@ def operation(rpc, bundler, cli, keys, factory, action, target, amount=0):
     """Salt zero and no recovery key; the original public key fixes the address across rotations."""
     check_release_contract(rpc, factory, RELEASE["factory"])
     implementation = "0x" + view(rpc, factory, "accountImplementation()")[-40:]
+    check(runtime_hash(rpc("eth_getCode", implementation, "latest")) == RELEASE["implementationRuntimeKeccak"],
+          "factory implementation does not match EqualFlow release manifest")
     verifier = "0x" + view(rpc, implementation, "proofVerifier()")[-40:]
     check_release_contract(rpc, verifier, RELEASE["proofVerifier"])
     pk = "0x" + (keys / "pk").read_bytes().hex()
     sender = "0x" + view(rpc, factory, "getAddress(bytes32,address,uint256)", pk, ZERO, 0)[-40:]
-    check(int(rpc("eth_chainId"), 16) == int(bundler("eth_chainId"), 16) == 31337
+    check(int(rpc("eth_chainId"), 16) == int(bundler("eth_chainId"), 16) == RELEASE["chainId"]
+          and v09.EP.lower() == RELEASE["entryPoint"]
           and v09.EP.lower() in [x.lower() for x in bundler("eth_supportedEntryPoints")], "wrong local network")
     nonce = v09.query(rpc, "getNonce(address,uint192)", sender, 0)
-    deployed = rpc("eth_getCode", sender, "latest") != "0x"
+    code = rpc("eth_getCode", sender, "latest")
+    deployed = code != "0x"
+    if deployed:
+        active = "0x" + rpc("eth_getStorageAt", sender, IMPLEMENTATION_SLOT, "latest")[-40:]
+        check(runtime_hash(code) == RELEASE["proxyRuntimeKeccak"]
+              and runtime_hash(rpc("eth_getCode", active, "latest")) == RELEASE["implementationRuntimeKeccak"],
+              "active wallet implementation does not match EqualFlow release manifest")
     if action == "rotate":
         check(deployed and len(bytes.fromhex(target.removeprefix("0x"))) == 32
               and int(target, 16) >> 160 and target.lower() != pk, "invalid replacement public key")
