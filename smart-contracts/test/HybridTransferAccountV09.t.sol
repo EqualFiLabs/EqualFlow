@@ -2,8 +2,8 @@
 pragma solidity ^0.8.24;
 
 import {Test} from "forge-std/Test.sol";
-import {HybridTransferAuthorization} from "./fixtures/HybridTransferAuthorization.sol";
-import {HybridTransferAccountV09} from "./fixtures/HybridTransferAccountV09.sol";
+import {HybridTransferAuthorization} from "../contracts/hybrid/HybridTransferAuthorization.sol";
+import {HybridTransferAccountV09} from "../contracts/hybrid/HybridTransferAccountV09.sol";
 
 import {BlockNumberPolicyAccount} from "./fixtures/BlockNumberPolicyAccount.sol";
 

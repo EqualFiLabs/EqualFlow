@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {LeanSphincsVerifier} from "../../contracts/vendor/leansphincs/LeanSphincsVerifier.sol";
+import {LeanSphincsVerifier} from "../vendor/leansphincs/LeanSphincsVerifier.sol";
 
-/// @notice Shared authorization and native transfer for the local hybrid account fixtures.
+/// @notice Shared authorization and native transfer for hybrid smart accounts.
 abstract contract HybridTransferAuthorization {
     address private immutable entryPoint;
     address private immutable owner;

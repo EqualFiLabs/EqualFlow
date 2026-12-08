@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {HybridTransferAccountV09} from "./HybridTransferAccountV09.sol";
+import {HybridTransferAccountV09} from "../../contracts/hybrid/HybridTransferAccountV09.sol";
 
 /// @notice Strict admission control: an unstaked account reads NUMBER during validation.
 contract BlockNumberPolicyAccount is HybridTransferAccountV09 {

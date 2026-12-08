@@ -3,7 +3,7 @@ pragma solidity ^0.8.24;
 
 import {HybridTransferAuthorization} from "./HybridTransferAuthorization.sol";
 
-/// @notice Local account with the packed v0.9 validation ABI.
+/// @notice Dual-signature ETH account for EntryPoint v0.9.
 contract HybridTransferAccountV09 is HybridTransferAuthorization {
     struct PackedUserOperation {
         address sender;

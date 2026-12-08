@@ -2,7 +2,7 @@
 pragma solidity ^0.8.24;
 
 import {IEntryPoint} from "../../contracts/interfaces/IEntryPoint.sol";
-import {HybridTransferAuthorization} from "./HybridTransferAuthorization.sol";
+import {HybridTransferAuthorization} from "../../contracts/hybrid/HybridTransferAuthorization.sol";
 
 /// @notice Local account with the unpacked v0.6 validation ABI.
 contract HybridTransferAccount is HybridTransferAuthorization {

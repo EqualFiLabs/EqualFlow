@@ -5,7 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {IEntryPoint} from "../contracts/interfaces/IEntryPoint.sol";
 import {HybridTransferAccount} from "./fixtures/HybridTransferAccount.sol";
 
-import {HybridTransferAuthorization} from "./fixtures/HybridTransferAuthorization.sol";
+import {HybridTransferAuthorization} from "../contracts/hybrid/HybridTransferAuthorization.sol";
 
 contract HybridTransferAccountTest is Test {
     HybridTransferAccount private account;

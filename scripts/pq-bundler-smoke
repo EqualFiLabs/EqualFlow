@@ -230,7 +230,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="equalflow-v09-") as tmp:
         directory = Path(tmp)
         cli, _ = build(directory)
-        artifact = compile_contract(directory, CONTRACTS / "test/fixtures/HybridTransferAccountV09.sol")
+        artifact = compile_contract(directory, CONTRACTS / "contracts/hybrid/HybridTransferAccountV09.sol")
         if sys.argv[1:] == ["--direct"]:
             with local_chain(directory) as rpc:
                 smoke(rpc, directory, cli, artifact)
