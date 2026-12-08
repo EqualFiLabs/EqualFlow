@@ -1,22 +1,21 @@
-# Mobile Attest Helper
+# Local Android ETH wallet
 
-## Attest Struct
+EqualFlow shows one receive address. A 12-word English BIP39 phrase with an empty passphrase restores both signers. ECDSA uses BIP32 path `m/44'/60'/0'/0/0`. The 32-byte leanSPHINCS seed is HMAC-SHA256 with the 64-byte BIP39 seed as key and the UTF-8 string `EqualFlow/mobile/leanSPHINCS/c4474ed4/v1` as message. Changing this label, path, factory address or account creation code changes the recovered address. Both signing keys share the security of the backup. The app stores the phrase in Android encrypted storage after backup acknowledgment and requests a wallet PIN to unlock and send.
 
-The wallet builds an EIP-712 `Attest` struct when preparing data for a future aggregator path.
+The device computes the CREATE2 address from the pinned account creation code, both public keys, the v0.9 EntryPoint and the configured factory. It verifies the factory runtime hash against the local chain. Fund the smart-account address before its first send. On the first operation, EntryPoint calls the factory through SenderCreator and deploys the account. Later operations use the same address and omit creation data.
 
-| Field | Type |
-| ----- | ---- |
-| `userOpHash` | `bytes32` |
-| `wallet` | `address` |
-| `entryPoint` | `address` |
-| `chainId` | `uint256` |
-| `pqcSigDigest` | `bytes32` |
-| `currentPkCommit` | `bytes32` |
-| `confirmNextCommit` | `bytes32` |
-| `proposeNextCommit` | `bytes32` |
-| `expiresAt` | `uint64` |
-| `prover` | `address` |
+The app displays the recipient, amount and maximum fee before authorization. It builds the EntryPoint EIP-712 digest locally and signs it with both keys. The first 65 signature bytes are recoverable low-s ECDSA, followed by 7,740 leanSPHINCS bytes from the pinned Rust implementation. Strict Alto accepts submissions through `eth_sendUserOperation`. The app tracks the operation hash across restarts and checks the receipt for execution success. If submission is interrupted, it can resubmit the exact signed bytes at the same nonce after PIN confirmation. The only spending action is native ETH transfer. No private key import, raw transaction signing, token approvals or WalletConnect methods are exposed.
 
-The EIP-712 domain is fixed to `{name: 'EqualFiPQCProver', version: '1'}`.
+## Run on an Android development device
 
-Phase-0 computes this hash locally and skips any network calls while the aggregator feature flag remains disabled.
+Install Flutter 3.50.2, JDK 17, Android SDK 36, NDK 28.2.13676358, Docker, Python 3.9+, Foundry v1.9.0 and rustup. With the Android platform tools and Flutter on PATH, use the serial from `adb devices`. Gradle builds the signer for ARM64, ARMv7 and x86-64 using cargo-ndk.
+
+```sh
+(cd pq-cli && rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android)
+cargo install cargo-ndk --locked --version 4.1.2
+make pq-mobile-smoke DEVICE=emulator-5554
+```
+
+The smoke creates a disposable Prague chain, verifies the compiled account asset, and starts strict Alto. It uses ADB reverse forwarding for the two loopback ports and removes those forwards on exit. It drives Flutter on the device, writes a backup, restores in a fresh secure storage namespace, funds the receive address and checks the recipient's exact wei increase after a confirmed transfer. The Flutter unit suite also checks a signer failure and an ECDSA-only result before submission.
+
+For an interactive development session, run `python3 -B scripts/mobile-smoke --device SERIAL --run` from the repository root. Create a disposable wallet. Use `cast rpc --rpc-url http://127.0.0.1:PORT anvil_setBalance ADDRESS 0xde0b6b3a7640000` with the printed Anvil port and the displayed receive address. This credits one local ETH. The chain is discarded when the session ends. This milestone targets Android debug builds on chain 31337.

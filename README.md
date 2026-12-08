@@ -1,28 +1,8 @@
-# PQCWallet
+# EqualFlow
 
-Monorepo for the PQCWallet project, bringing together on-chain smart contracts and a cross-platform mobile app in preparation for post-quantum cryptography.
+EqualFlow’s local ETH wallet uses EntryPoint v0.9. Every outgoing transfer requires ECDSA and layered leanSPHINCS signatures over the same operation digest. The Android app creates and restores the smart account from a 12-word backup. Receiving ETH requires only its address.
 
-## Packages
-
-- `smart-contracts` – Solidity contracts built with Foundry.
-- `mobile` – Flutter application for iOS and Android.
-- `docs` – Project documentation.
-- `ops` – Operational scripts and configuration.
-
-## Digest semantics (canonical)
-
-- Wallet verifies WOTS over `userOpHash`.
-- Aggregator attests EIP-712 with `pqcSigDigest = keccak256(wotsSig||wotsPk||confirm||propose)`.
-- Atomic rotation; `nonce = WOTS index`.
-
-```
-sig =
-  ecdsaSig[65] ||
-  wotsSig[2144] ||       // 67 * 32
-  wotsPk[2144]  ||       // 67 * 32
-  confirmNextCommit[32] ||
-  proposeNextCommit[32]  // total = 4417 bytes
-```
+See [the mobile wallet guide](docs/mobile.md) for the device smoke test and local setup.
 
 ## Post-quantum signing CLI
 

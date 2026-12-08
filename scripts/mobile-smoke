@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Start a disposable local network for the Flutter wallet or run its device test."""
+import argparse
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+
+from alto_local import chain, strict_alto
+from pq_common import CONTRACTS, ROOT, check, compile_contract, install_fixture, output
+
+v09 = runpy.run_path(str(ROOT / 'scripts/pq-bundler-smoke'))
+parser = argparse.ArgumentParser()
+parser.add_argument('--device', help='Android device or emulator serial')
+parser.add_argument('--host-test', action='store_true', help='Run the Dart service smoke on the host')
+parser.add_argument('--run', action='store_true', help='Open the wallet interactively on a development device')
+args = parser.parse_args()
+if not args.device and not args.host_test:
+    parser.error('supply --device SERIAL or --host-test')
+if args.host_test and (args.device or args.run):
+    parser.error('choose either host or device mode')
+with tempfile.TemporaryDirectory(prefix='equalflow-mobile-') as tmp, chain() as (ident, rpc):
+    directory = Path(tmp)
+    ep = v09['EP']
+    v09['install_entrypoint'](rpc)
+    artifact = compile_contract(directory, CONTRACTS / 'contracts/hybrid/HybridAccountFactory.sol')
+    account_artifact = compile_contract(directory, CONTRACTS / 'contracts/hybrid/HybridTransferAccountV09.sol')
+    check((ROOT / 'mobile/assets/hybrid-account.hex').read_text().strip() == account_artifact['bytecode']['object'],
+          'Mobile account creation code differs from the pinned build')
+    factory = install_fixture(rpc, rpc('eth_accounts')[1], artifact['bytecode']['object'])
+    with strict_alto(directory, ident, rpc, ep):
+        ports = [output(['docker', 'port', ident, str(p) + '/tcp']).split(':')[-1] for p in [8545, 4337]]
+        defines = [f'--dart-define={k}={v}' for k, v in zip(['CHAIN_PORT', 'ALTO_PORT', 'HYBRID_FACTORY'],
+                                                              [*ports, factory])]
+        if args.host_test:
+            env = dict(os.environ, LD_LIBRARY_PATH=str(ROOT / 'pq-cli/target/release'))
+            subprocess.run(['dart', *[d.replace('--dart-define=', '-D') for d in defines],
+                            'run', 'tool/host_smoke.dart'], cwd=ROOT / 'mobile', env=env, check=True)
+        else:
+            adb = ['adb', '-s', args.device]
+            forwards = []
+            try:
+                for port in ports:
+                    endpoint = 'tcp:' + port
+                    subprocess.run([*adb, 'reverse', '--no-rebind', endpoint, endpoint], check=True)
+                    forwards.append(endpoint)
+                if args.run:
+                    print(f'Local Anvil RPC port {ports[0]}. Fund the receive address with disposable ETH.', flush=True)
+                    command = ['flutter', 'run']
+                else:
+                    command = ['flutter', 'test', 'integration_test/hybrid_eth_test.dart']
+                subprocess.run([*command, '-d', args.device, *defines], cwd=ROOT / 'mobile', check=True)
+            finally:
+                for endpoint in forwards:
+                    subprocess.run([*adb, 'reverse', '--remove', endpoint], check=False)

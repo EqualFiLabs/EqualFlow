@@ -1,3 +1,5 @@
+> Historical WOTS+ design, superseded for the implemented wallet by the [mobile wallet specification](mobile.md).
+
 # EqualFi PQC Wallet — Design Specification (v1.3 • 2025-10-16)
 
 *Quantum-resilient smart vault that lives beside a normal EOA, with user-selectable custody (Seed or Passkey) and per-transaction security mode (on-chain PQC vs attested).*
