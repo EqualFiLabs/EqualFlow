@@ -86,7 +86,14 @@ def attempt(directory, rpc, bundler, executor, cli, label, partial, keystore, re
     verification = 475000 if "factory" in partial else 400000
     gas_fields = {"verificationGasLimit": verification, "callGasLimit": 100000, "preVerificationGas": 350000}
     if gas:
-        gas_fields = {**gas, "verificationGasLimit": min(499999, gas["verificationGasLimit"] + (4000 if control else 68000))}
+        with_slack = gas["verificationGasLimit"] + 4000
+        if with_slack > 499999:
+            check(not control, "control estimate exceeds the verification gas budget")
+            print(f"{label} wallet would decline estimate; exercising admission with fixture budgets", flush=True)
+            regressions.append(f"{label} estimate exceeds wallet verification limit")
+        else:
+            proof_allowance = 0 if control else 64000
+            gas_fields = {**gas, "verificationGasLimit": min(499999, with_slack + proof_allowance)}
     fields = {**partial, **{k: hex(v) for k, v in gas_fields.items()}, "signature": "0x"}
     if control:
         digest = v09.query(rpc, f"getUserOpHash({v09.PACKED})", v09.packed(fields))
