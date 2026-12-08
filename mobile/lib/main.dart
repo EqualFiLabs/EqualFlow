@@ -202,6 +202,7 @@ class _WalletPageState extends State<WalletPage> {
     final approved = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
+              scrollable: true,
               title: const Text('Confirm transfer'),
               content: Text(
                   '$amount ETH to $recipient\n\nMaximum network fee: ${op.maximumFee} wei'),
