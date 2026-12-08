@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Start a disposable local network for the Flutter wallet or run its device test."""
 import argparse
+import json
 import os
 from pathlib import Path
 import runpy
@@ -34,7 +35,11 @@ with tempfile.TemporaryDirectory(prefix='equalflow-mobile-') as tmp, chain() as 
         defines = [f'--dart-define={k}={v}' for k, v in zip(['CHAIN_PORT', 'ALTO_PORT', 'HYBRID_FACTORY'],
                                                               [*ports, factory])]
         if args.host_test:
-            env = dict(os.environ, LD_LIBRARY_PATH=str(ROOT / 'pq-cli/target/release'))
+            messages = output(['cargo', 'build', '--release', '--locked', '-p', 'equalflow-mobile',
+                               '--message-format=json'], cwd=ROOT / 'pq-cli')
+            library = next(Path(path) for line in messages.splitlines() for path in json.loads(line).get('filenames', [])
+                           if path.endswith('/libequalflow_mobile.so'))
+            env = dict(os.environ, LD_LIBRARY_PATH=str(library.parent))
             subprocess.run(['dart', *[d.replace('--dart-define=', '-D') for d in defines],
                             'run', 'tool/host_smoke.dart'], cwd=ROOT / 'mobile', env=env, check=True)
         else:

@@ -18,4 +18,6 @@ make pq-mobile-smoke DEVICE=emulator-5554
 
 The smoke creates a disposable Prague chain, verifies the compiled account asset, and starts strict Alto. It uses ADB reverse forwarding for the two loopback ports and removes those forwards on exit. It drives Flutter on the device, writes a backup, restores in a fresh secure storage namespace, funds the receive address and checks the recipient's exact wei increase after a confirmed transfer. It also corrupts one byte of a full-size post-quantum proof and checks that the device makes zero bundler submissions. The Flutter unit suite also checks a signer failure and an ECDSA-only result before submission.
 
+The Linux host equivalent, `python3 -B scripts/mobile-smoke --host-test`, exercises the same Dart signer and transfer service at nonces zero and one.
+
 For an interactive development session, run `python3 -B scripts/mobile-smoke --device SERIAL --run` from the repository root. Create a disposable wallet. Use `cast rpc --rpc-url http://127.0.0.1:PORT anvil_setBalance ADDRESS 0xde0b6b3a7640000` with the printed Anvil port and the displayed receive address. This credits one local ETH. The chain is discarded when the session ends. This milestone targets Android debug builds on chain 31337.
