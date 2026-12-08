@@ -60,6 +60,27 @@ abstract interface class HybridSigner {
   Future<String> sign(Uint8List digest);
 }
 
+// web3dart returns a minimally encoded public key; Ethereum hashes both 32-byte coordinates.
+bool matchesOwner(EthereumAddress owner, Uint8List digest, Uint8List raw) {
+  if (raw.length < 65 ||
+      digest.length != 32 ||
+      (raw[64] != 27 && raw[64] != 28)) {
+    return false;
+  }
+  final r = eth.bytesToUnsignedInt(raw.sublist(0, 32)),
+      s = eth.bytesToUnsignedInt(raw.sublist(32, 64));
+  if (s <= BigInt.zero ||
+      s >
+          BigInt.parse(
+              '7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0',
+              radix: 16)) {
+    return false;
+  }
+  final recovered = eth.ecRecover(digest, eth.MsgSignature(r, s, raw[64]));
+  final padded = Uint8List(64)..setRange(64 - recovered.length, 64, recovered);
+  return EthereumAddress.fromPublicKey(padded) == owner;
+}
+
 Future<bool> verifyHybrid(EthereumAddress owner, String publicKey,
         Uint8List digest, String signature) =>
     Isolate.run(() {
@@ -69,18 +90,7 @@ Future<bool> verifyHybrid(EthereumAddress owner, String publicKey,
       }
       final raw = bytes(signature), pk = bytes(publicKey);
       if (pk.length != 32 || (raw[64] != 27 && raw[64] != 28)) return false;
-      final r = eth.bytesToInt(raw.sublist(0, 32)),
-          s = eth.bytesToInt(raw.sublist(32, 64));
-      if (s <= BigInt.zero ||
-          s >
-              BigInt.parse(
-                  '7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0',
-                  radix: 16)) {
-        return false;
-      }
-      final recovered = EthereumAddress.fromPublicKey(
-          eth.ecRecover(digest, eth.MsgSignature(r, s, raw[64])));
-      if (recovered != owner) return false;
+      if (!matchesOwner(owner, digest, raw)) return false;
       final check = DynamicLibrary.open('libequalflow_mobile.so')
           .lookupFunction<_SignNative, _Sign>('equalflow_verify');
       return using((arena) {

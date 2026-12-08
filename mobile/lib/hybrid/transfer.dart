@@ -187,30 +187,20 @@ class Transfer {
       '0x${_addr(sender)}',
       '0x${word(BigInt.zero)}'
     ];
-    final hint = await bundler('eth_getUserOperationReceipt', [hash]);
-    String tx;
-    if (hint == null) {
-      final block = await chain('eth_blockNumber', []) as String;
-      if (await _nonce(sender, block) <= nonce) return Settlement.pending;
-      final logs = await chain('eth_getLogs', [
-        {
-          'address': entryPoint,
-          'topics': topics,
-          'fromBlock': 'earliest',
-          'toBlock': block,
-        }
-      ]) as List;
-      if (logs.isEmpty) return Settlement.superseded;
-      tx = logs.single['transactionHash'] as String;
-    } else {
-      if (hint['userOpHash'] != hash ||
-          hint['sender'].toString().toLowerCase() != sender ||
-          hint['entryPoint'].toString().toLowerCase() != entryPoint ||
-          BigInt.parse(hint['nonce']) != nonce) {
-        throw StateError('Unexpected operation receipt.');
+    // Anchor the nonce and log search to the same block. This also works after
+    // Alto restarts or another restored device consumes the pending nonce.
+    final block = await chain('eth_blockNumber', []) as String;
+    if (await _nonce(sender, block) <= nonce) return Settlement.pending;
+    final logs = await chain('eth_getLogs', [
+      {
+        'address': entryPoint,
+        'topics': topics,
+        'fromBlock': 'earliest',
+        'toBlock': block,
       }
-      tx = hint['receipt']['transactionHash'] as String;
-    }
+    ]) as List;
+    if (logs.isEmpty) return Settlement.superseded;
+    final tx = logs.single['transactionHash'] as String;
     final receipt = await chain('eth_getTransactionReceipt', [tx]);
     if (receipt == null) return Settlement.pending;
     if (receipt['transactionHash'] != tx ||
@@ -222,10 +212,11 @@ class Transfer {
         log['removed'] != true &&
         jsonEncode(log['topics']) == jsonEncode(topics));
     final data = bytes(event['data']);
-    if (data.length != 128 || eth.bytesToInt(data.sublist(0, 32)) != nonce) {
+    if (data.length != 128 ||
+        eth.bytesToUnsignedInt(data.sublist(0, 32)) != nonce) {
       throw StateError('Unexpected EntryPoint event.');
     }
-    final success = eth.bytesToInt(data.sublist(32, 64));
+    final success = eth.bytesToUnsignedInt(data.sublist(32, 64));
     if (success != BigInt.one && success != BigInt.zero) {
       throw StateError('Invalid execution result.');
     }
