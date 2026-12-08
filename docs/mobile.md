@@ -46,3 +46,24 @@ The smoke creates a disposable Prague chain, verifies the compiled account asset
 The Linux host equivalent, `python3 -B scripts/mobile-smoke --host-test`, exercises the same Dart signer and transfer service at nonces zero and one.
 
 For an interactive development session, run `python3 -B scripts/mobile-smoke --device SERIAL --run` from the repository root. Create a disposable wallet. Use `cast rpc --rpc-url http://127.0.0.1:PORT anvil_setBalance ADDRESS 0xde0b6b3a7640000` with the printed Anvil port and the displayed receive address. This credits one local ETH. The chain is discarded when the session ends. This milestone targets Android debug builds on chain 31337.
+
+## Side-by-side Ethlabs account
+
+Run `make pq-ethlabs-smoke DEVICE=emulator-5554` for the Android wallet or `make pq-ethlabs-smoke` for the Dart service on Linux. Use the Flutter, Rust, Foundry and Docker prerequisites above. Initialize Flutter packages in `mobile` before the first host run. The target initializes the pinned Ethlabs submodule and its two Solidity dependencies. The existing EqualFlow account remains the default.
+
+The CLI creates the Ethlabs proxy on its first ETH transfer through stock Rundler v0.11.0 and EntryPoint v0.9. The replacement signer generates a new independent 12-word phrase. After backup confirmation, Android displays its public key. The command-line client signs a self-call to rotate the owner to that public key. The restore inputs are the **original account address and the replacement phrase**. Deriving a new account address from the rotated key would strand the original account. Restore checks the proxy, implementation, proof verifier, current owner and disabled ECDSA recovery before saving the backup. Restored transfers use the same Rust signer through the Android native library and wrap its raw proof with the Ethlabs type byte `0x00`.
+
+The smoke verifies three successful EntryPoint events at one address, the recipient's exact balance increases, and rejection of a new transfer signed by the retired owner at the next unused nonce. Android uses separate secure-storage namespaces for backup preparation and restore. Only the replacement **public** key is handed to the CLI. The host variant exercises the transfer service with the Linux Rust library. CI also runs the original EqualFlow Android smoke.
+
+On the disposable local fixture, build the Ethereum CLI signer and generate its original `key` and `pk` in a private directory with `equalflow-pq keygen`. The local transaction client accepts the chain and bundler loopback ports, the factory, the Rust signer executable and that key directory. For example, using those values in shell variables:
+
+```sh
+python3 -B scripts/ethlabs_wallet.py --chain-port "$CHAIN_PORT" --bundler-port "$BUNDLER_PORT" \
+  --factory "$FACTORY" --signer "$SIGNER" --keys "$KEY_DIR" send "$RECIPIENT" 1000000000000000
+python3 -B scripts/ethlabs_wallet.py --chain-port "$CHAIN_PORT" --bundler-port "$BUNDLER_PORT" \
+  --factory "$FACTORY" --signer "$SIGNER" --keys "$KEY_DIR" rotate "$BACKED_UP_PUBLIC_KEY"
+```
+
+Use the Android local wallet profile with `--dart-define=ETHLABS=true`, `CHAIN_PORT` and `BUNDLER_PORT`. The CLI key directory identifies the original salt-zero account on this fixture. On mobile, choose **Prepare replacement key**, save the phrase and original address, and supply only the displayed public key to the CLI after checking it. Once rotation settles, use **Restore wallet** with those two backup inputs.
+
+The profile uses the unmodified Ethlabs `SimpleSphincsAccount`, factory, proxy and verifier at commit `d4d93bcfccb1dc2e85bbdd462ac960af2152e344`. The build uses solc 0.8.33, Prague, via IR, 200 optimizer runs and embedded IPFS metadata. It retains Foundry build info, replays the Standard JSON and checks artifact metadata before exercising the proxy. The local account supports the ERC-4337 path. For the frame-helper constructor argument the fixture uses the internal-only Solidity `FrameOps` library, whose dispatcher rejects calls. Native frame transactions and ECDSA recovery are outside this experiment. The build pins are specific to this fixture and upstream describes its contracts as unaudited. [Ethlabs source](https://github.com/ethlabs-org/PQAI-Accounts/tree/d4d93bcfccb1dc2e85bbdd462ac960af2152e344)

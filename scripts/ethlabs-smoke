@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Exercise a CLI-originated Ethlabs account, fresh replacement backup, and mobile restore."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import tempfile
+
+from alto_local import RpcError, chain
+from ethlabs_fixture import install
+from ethlabs_wallet import ZERO, operation, v09, view
+from pq_common import ROOT, build, check, mined_receipt, output
+
+stock = runpy.run_path(str(ROOT / "scripts/pq-bundler-compat"))["stock_rundler"]
+
+
+def mobile(device, defines, on_key):
+    env = os.environ.copy()
+    adb = ["adb", "-s", device] if device else []
+    ports = []
+    try:
+        if device:
+            for name in ("CHAIN_PORT", "BUNDLER_PORT"):
+                port = "tcp:" + defines[name]
+                subprocess.run([*adb, "reverse", "--no-rebind", port, port], check=True)
+                ports.append(port)
+            command = ["flutter", "test", "--reporter", "expanded", "-d", device,
+                       *[f"--dart-define={k}={v}" for k, v in defines.items()], "integration_test/ethlabs_test.dart"]
+        else:
+            messages = output(["cargo", "build", "--release", "--locked", "-p", "equalflow-mobile",
+                               "--message-format=json"], cwd=ROOT / "pq-cli")
+            lib = next(Path(f) for line in messages.splitlines() for f in json.loads(line).get("filenames", [])
+                       if f.endswith("/libequalflow_mobile.so"))
+            env["LD_LIBRARY_PATH"] = str(lib.parent)
+            command = ["dart", *[f"-D{k}={v}" for k, v in defines.items()], "run", "tool/ethlabs_host_smoke.dart"]
+        process = subprocess.Popen(command, cwd=ROOT / "mobile", env=env, text=True,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        key = None
+        try:
+            for line in process.stdout:
+                print(line.rstrip(), flush=True)
+                match = re.search(r"ROTATION_PUBLIC_KEY=(0x[0-9a-f]{64})\b", line)
+                if match and not key:
+                    key = match[1]
+                    on_key(key)
+            check(process.wait() == 0 and key, "mobile backup, restore or send failed")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                process.wait(timeout=30)
+        return key
+    finally:
+        for port in ports:
+            subprocess.run([*adb, "reverse", "--remove", port], check=False)
+
+
+def smoke(directory, ident, rpc, bundler, executor, cli, factory, device):
+    recipient = rpc("eth_accounts")[3]
+    subprocess.run([cli, "keygen", "--key", directory / "key", "--public-key", directory / "pk"], check=True)
+    original = "0x" + (directory / "pk").read_bytes().hex()
+    sender = "0x" + view(rpc, factory, "getAddress(bytes32,address,uint256)", original, ZERO, 0)[-40:]
+    check(rpc("eth_getCode", sender, "latest") == "0x", "expected undeployed account")
+    rpc("anvil_setBalance", sender, hex(2 * 10**18))
+    before = v09.snapshot(rpc, sender, recipient)
+    chain_port, bundler_port = [output(["docker", "port", ident, str(port) + "/tcp"]).split(":")[-1]
+                                for port in (8545, 4337)]
+    command = [sys.executable, "-B", ROOT / "scripts/ethlabs_wallet.py", "--chain-port", chain_port,
+               "--bundler-port", bundler_port, "--factory", factory, "--keys", directory, "--signer", cli]
+    subprocess.run([*command, "send", recipient, str(v09.AMOUNT)], check=True)
+    sent = v09.snapshot(rpc, sender, recipient)
+    check(sent[0] == 1 and sent[2] - before[2] == v09.AMOUNT and view(rpc, sender, "owner()") == original
+          and int(view(rpc, sender, "recoveryKey()"), 16) == 0, "incorrect initial transfer or owners")
+
+    def rotate(pk):
+        subprocess.run([*command, "rotate", pk], check=True)
+        check(view(rpc, sender, "owner()") == pk, "rotation did not take effect")
+
+    new_key = mobile(device, {"CHAIN_PORT": chain_port, "BUNDLER_PORT": bundler_port,
+                     "ETHLABS": "true", "WALLET_ADDRESS": sender, "RECIPIENT": recipient}, rotate)
+    final = v09.snapshot(rpc, sender, recipient)
+    check(final[0] == 3 and final[2] - sent[2] == v09.AMOUNT and view(rpc, sender, "owner()") == new_key
+          and int(view(rpc, sender, "recoveryKey()"), 16) == 0, "rotated mobile transfer did not settle")
+    # Cross-check all three successful operations at this exact sender against
+    # the mined EntryPoint events and the actual stock bundler executor.
+    logs = rpc("eth_getLogs", {"address": v09.EP, "fromBlock": "0x0", "toBlock": "latest",
+               "topics": [output(["cast", "keccak", v09.EVENT]), None, "0x" + sender[2:].zfill(64)]})
+    check(len(logs) == 3, "expected exactly three settled operations")
+    for nonce, log in enumerate(logs):
+        tx = rpc("eth_getTransactionByHash", log["transactionHash"])
+        receipt = mined_receipt(rpc, log["transactionHash"])
+        event = v09.operation_event(receipt["logs"], sender, log["topics"][1])
+        check(tx["from"].lower() == executor.lower() and tx["to"].lower() == v09.EP.lower()
+              and int(receipt["status"], 16) == 1 and event[:2] == (nonce, 1), "incorrect bundle receipt")
+    stale, digest = operation(rpc, bundler, cli, directory, factory, "send", recipient, v09.AMOUNT)
+    check(int(stale["nonce"], 16) == final[0], "retired-key probe must use the current nonce")
+    try:
+        bundler("eth_sendUserOperation", stale, v09.EP)
+    except RpcError as err:
+        check(err.code == -32507 or (err.code == -32500 and "AA24" in str(err)),
+              f"expected invalid signature, got {err.code}: {err}")
+        print(f"retired owner rejected at fresh nonce {final[0]}: {err.code} {err}", flush=True)
+    else:
+        raise RuntimeError("retired key admitted")
+    check(bundler("eth_getUserOperationReceipt", digest) is None and v09.snapshot(rpc, sender, recipient) == final,
+          "state changed after retired key rejection")
+    print("Same account confirmed CLI send, key rotation and mobile send at nonces 0, 1 and 2.", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--device")
+    mode.add_argument("--host-test", action="store_true")
+    args = parser.parse_args()
+    subprocess.run(["git", "submodule", "update", "--init", "--depth", "1", "integrations/ethlabs/pqai"],
+                   cwd=ROOT, check=True)
+    with tempfile.TemporaryDirectory(prefix="equalflow-ethlabs-") as work, chain() as (ident, rpc):
+        directory = Path(work)
+        cli, _ = build(directory)
+        v09.install_entrypoint(rpc)
+        factory = install(rpc)
+        with stock(directory, ident, rpc) as (bundler, executor):
+            smoke(directory, ident, rpc, bundler, executor, cli, factory, args.device)

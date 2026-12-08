@@ -1,0 +1,16 @@
+[profile.default]
+src = "pqai/src"
+libs = []
+auto_detect_remappings = false
+solc_version = "0.8.33"
+evm_version = "prague"
+optimizer = true
+optimizer_runs = 200
+via_ir = true
+bytecode_hash = "ipfs"
+cbor_metadata = true
+build_info = true
+remappings = [
+  "account-abstraction/=pqai/lib/account-abstraction/contracts/",
+  "@openzeppelin/contracts/=pqai/lib/openzeppelin-contracts/contracts/",
+]

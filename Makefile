@@ -17,3 +17,7 @@ pq-mobile-smoke:
 .PHONY: pq-bundler-compat
 pq-bundler-compat:
 	@python3 -B scripts/pq-bundler-compat
+
+.PHONY: pq-ethlabs-smoke
+pq-ethlabs-smoke:
+	@python3 -B scripts/ethlabs-smoke $(if $(DEVICE),--device "$(DEVICE)",--host-test)
