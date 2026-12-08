@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {LeanSphincsVerifier} from "../vendor/leansphincs/LeanSphincsVerifier.sol";
+import {LeanSphincsVerifierContract} from "../vendor/leansphincs/LeanSphincsVerifierContract.sol";
 
 /// @notice Shared authorization and native transfer for leanSPHINCS accounts.
 abstract contract PqTransferAuthorization {
     address private immutable entryPoint;
     bytes32 private immutable pqKey;
+    LeanSphincsVerifierContract private immutable verifier;
 
     error OnlyEntryPoint();
     error InvalidConfiguration();
@@ -14,10 +15,11 @@ abstract contract PqTransferAuthorization {
 
     event Transferred(address indexed recipient, uint256 amount);
 
-    constructor(address ep, bytes32 publicKey) {
-        if (ep == address(0) || publicKey == bytes32(0)) revert InvalidConfiguration();
+    constructor(address ep, bytes32 publicKey, LeanSphincsVerifierContract sharedVerifier) {
+        if (ep == address(0) || publicKey == bytes32(0) || address(sharedVerifier).code.length == 0) revert InvalidConfiguration();
         entryPoint = ep;
         pqKey = publicKey;
+        verifier = sharedVerifier;
     }
 
     modifier onlyEntryPoint() {
@@ -28,7 +30,7 @@ abstract contract PqTransferAuthorization {
     function validateAndPrefund(bytes calldata signature, bytes32 digest, uint256 missingAccountFunds)
         internal onlyEntryPoint returns (uint256 validationData)
     {
-        validationData = LeanSphincsVerifier.verify(pqKey, digest, signature) ? 0 : 1;
+        validationData = verifier.verify(pqKey, digest, signature) ? 0 : 1;
         if (missingAccountFunds != 0) {
             // EntryPoint checks that the resulting deposit covers the required prefund.
             (bool paid,) = payable(msg.sender).call{value: missingAccountFunds}("");

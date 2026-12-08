@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {LeanSphincsVerifierContract} from "../contracts/vendor/leansphincs/LeanSphincsVerifierContract.sol";
 import {Test} from "forge-std/Test.sol";
 import {IEntryPoint} from "../contracts/interfaces/IEntryPoint.sol";
 import {PqTransferAccount} from "./fixtures/PqTransferAccount.sol";
@@ -8,11 +9,12 @@ import {PqTransferAccount} from "./fixtures/PqTransferAccount.sol";
 import {PqTransferAuthorization} from "../contracts/pq/PqTransferAuthorization.sol";
 
 contract PqTransferAccountTest is Test {
+    LeanSphincsVerifierContract private verifier = new LeanSphincsVerifierContract();
     PqTransferAccount private account;
     address private ep = makeAddr("entrypoint");
 
     function setUp() public {
-        account = new PqTransferAccount(ep, bytes32(uint256(1)));
+        account = new PqTransferAccount(ep, bytes32(uint256(1)), verifier);
         vm.deal(address(account), 1 ether);
     }
 

@@ -48,7 +48,7 @@ def query(rpc, method, *args):
 def packed(op):
     def pair(high, low):
         return f"0x{int(op[high], 16):032x}{int(op[low], 16):032x}"
-    return "(" + ",".join([op["sender"], op["nonce"], "0x", op["callData"],
+    return "(" + ",".join([op["sender"], op["nonce"], op.get("factory", "0x") + op.get("factoryData", "0x")[2:], op["callData"],
                            pair("verificationGasLimit", "callGasLimit"), op["preVerificationGas"],
                            pair("maxPriorityFeePerGas", "maxFeePerGas"), "0x", op["signature"]]) + ")"
 
@@ -88,13 +88,14 @@ def trace_logs(frame):
             yield from trace_logs(child)
 
 
-def account_validation_gas(rpc, tx_hash, account):
+def validation_gas(rpc, tx_hash, account):
     trace = rpc("debug_traceTransaction", tx_hash, {"tracer": "callTracer"})
     selector = output(["cast", "sig", f"validateUserOp({PACKED},bytes32,uint256)"])
     frames = [c for c in trace["calls"] if c.get("to", "").lower() == account.lower()
               and c["input"].startswith(selector)]
     check(len(frames) == 1, "expected one account validation call")
-    return int(frames[0]["gasUsed"], 16)
+    creation = sum(int(c["gasUsed"], 16) for c in trace["calls"] if c.get("to", "").lower() == CREATOR.lower())
+    return creation, int(frames[0]["gasUsed"], 16)
 
 
 def verify_transfer(rpc, receipt, op, digest, recipient, before, executor):
@@ -108,8 +109,8 @@ def verify_transfer(rpc, receipt, op, digest, recipient, before, executor):
           "incorrect operation outcome")
     check(after[2] - before[2] == AMOUNT and before[1]+before[3]-after[1]-after[3] == AMOUNT + cost,
           "incorrect ETH transfer or gas settlement")
-    validation = account_validation_gas(rpc, receipt["transactionHash"], op["sender"])
-    print(f"userop={digest} account_validation_gas={validation} transfer_wei={AMOUNT} nonce={nonce}->{after[0]} "
+    creation, validation = validation_gas(rpc, receipt["transactionHash"], op["sender"])
+    print(f"userop={digest} creation_gas={creation} account_validation_gas={validation} transfer_wei={AMOUNT} nonce={nonce}->{after[0]} "
           f"event_gas={used} cost_wei={cost} calldata_bytes={(len(tx['input'])-2)//2} "
           f"receipt_gas={int(receipt['gasUsed'],16)}", flush=True)
     return cost, used
@@ -149,22 +150,32 @@ def smoke(rpc, directory, cli, artifact, container_id=None):
     subprocess.run([cli, "keygen", "--key", directory / "key", "--public-key", directory / "pk"], check=True)
     pk = "0x" + (directory / "pk").read_bytes().hex()
     recipient = "0x" + pk[-40:]
-    args = output(["cast", "abi-encode", "f(address,bytes32)", EP, pk])
-    account = install_fixture(rpc, creator, artifact["bytecode"]["object"] + args[2:])
+    factory = install_fixture(rpc, creator, artifact["bytecode"]["object"])
+    factory_data = encode("createAccount(bytes32)", pk)
+    prediction = rpc("eth_call", {"to": factory, "data": encode("getAddress(bytes32)", pk)}, "latest")
+    account = "0x" + prediction[-40:]
+    check(rpc("eth_getCode", account, "latest") == "0x", "expected counterfactual account")
     rpc("anvil_setBalance", account, hex(2*10**18))
-    before = snapshot(rpc, account, recipient)
-    op = {"sender": account, "nonce": hex(before[0]), "callData": encode("transfer(address,uint256)", recipient, AMOUNT),
+    op = {"sender": account, "callData": encode("transfer(address,uint256)", recipient, AMOUNT),
           "verificationGasLimit": hex(400000), "callGasLimit": hex(100000), "preVerificationGas": hex(350000),
           "maxFeePerGas": hex(3*10**9), "maxPriorityFeePerGas": hex(10**9), "signature": "0x"}
-    direct, digest = signed(rpc, cli, directory, op)
-    data = encode(f"handleOps({PACKED}[],address)", "[" + packed(direct) + "]", beneficiary)
-    tx = rpc("eth_sendTransaction", {"from": executor, "to": EP, "gas": hex(2_000_000), "data": data})
-    print("EntryPoint v0.9 direct", flush=True)
-    verify_transfer(rpc, mined_receipt(rpc, tx), direct, digest, recipient, before, executor)
+    for first in (True, False):
+        before = snapshot(rpc, account, recipient)
+        fields = {**op, "nonce": hex(before[0])}
+        if first:
+            fields.update(factory=factory, factoryData=factory_data, verificationGasLimit=hex(475000))
+        direct, digest = signed(rpc, cli, directory, fields)
+        data = encode(f"handleOps({PACKED}[],address)", "[" + packed(direct) + "]", beneficiary)
+        tx = rpc("eth_sendTransaction", {"from": executor, "to": EP, "gas": hex(2_000_000), "data": data})
+        print("EntryPoint v0.9 direct", "first transfer" if first else "repeat transfer", flush=True)
+        verify_transfer(rpc, mined_receipt(rpc, tx), direct, digest, recipient, before, executor)
+    runtime = rpc("eth_getCode", account, "latest")
+    print(f"deployed_account_bytes={(len(runtime)-2)//2}", flush=True)
 
     if container_id:
         with strict_alto(directory, container_id, rpc, EP) as (bundler, bundler_executor):
             submit_via_alto(rpc, bundler, bundler_executor, directory, cli, op, recipient, beneficiary)
+            args = output(["cast", "abi-encode", "f(address,bytes32,address)", EP, pk, factory])
             prove_policy_rejection(rpc, bundler, bundler_executor, directory, cli, op, recipient, args, beneficiary)
 
 
@@ -226,7 +237,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="equalflow-v09-") as tmp:
         directory = Path(tmp)
         cli, _ = build(directory)
-        artifact = compile_contract(directory, CONTRACTS / "contracts/pq/PqTransferAccountV09.sol")
+        artifact = compile_contract(directory, CONTRACTS / "contracts/pq/PqAccountFactory.sol")
         if sys.argv[1:] == ["--direct"]:
             with local_chain(directory) as rpc:
                 smoke(rpc, directory, cli, artifact)

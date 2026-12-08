@@ -26,6 +26,11 @@ void main() {
     'maxFeePerGas': '0x1',
     'maxPriorityFeePerGas': '0x1',
   });
+  test('CREATE2 prediction binds the factory as the shared verifier', () {
+    final account =
+        Account.predict(_Unavailable(null), '0x${'11' * 20}', '0x6000');
+    expect(account.address, '0x2e64022bfa64c8a5a43f972f6639e5759eb82ced');
+  });
   test('wei conversion is exact', () {
     expect(parseEth('0.000000000000000001'), BigInt.one);
     expect(() => parseEth('1.0000000000000000001'), throwsFormatException);

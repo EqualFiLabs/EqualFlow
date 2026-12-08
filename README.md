@@ -92,13 +92,13 @@ exact match. This uses the addresses from the
 The account signs the 32-byte EIP-712 digest from the packed v0.9 operation
 using the same raw leanSPHINCS signature format as the v0.6 smoke.
 
-The first submission calls `handleOps` directly. The second uses a fresh nonce,
+The direct checks create the first account through SenderCreator and send a repeat transfer. The Alto check uses a fresh nonce,
 requests an estimate with the PQ signature, finalizes gas limits and signs again.
 Alto has its own funded executor and strict tracing enabled. Success requires
 an accepted operation hash matching EntryPoint, a successful bundler receipt,
 a matching on-chain event and executor transaction, one nonce increment, the
 exact recipient balance change and gas settlement. The harness prints account
-validation gas, operation accounting, calldata size, and transaction receipt gas.
+validation gas, sender creation gas, operation accounting, calldata size, and transaction receipt gas.
 
 Docker builds the local image from the pinned Alto v1.2.8 manifest. The
 [Dockerfile](ops/alto/Dockerfile) checks the original validator checksum and

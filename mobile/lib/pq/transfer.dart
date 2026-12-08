@@ -10,7 +10,7 @@ import 'signer.dart';
 
 const entryPoint = '0x433709009b8330fda32311df1c2afa402ed8d009';
 const factoryCodeHash =
-    '0x3850444d4457355414931e2834f1ff39f7b04beb403f286caf132d54799be5fd';
+    '0x73b6f64c9849f183c8c2dc86575f90d889690263716537b382744b497eaa88da';
 const localChain = 31337;
 String _hash(String encoded) => hex(eth.keccak256(bytes(encoded))).substring(2);
 String _textHash(String text) =>
@@ -41,9 +41,10 @@ class Account {
   final String factoryData;
   Account._(this.address, this.factory, this.factoryData);
 
-  factory Account.predict(PqKeys keys, String factory, String creationCode) {
+  factory Account.predict(PqSigner keys, String factory, String creationCode) {
     final pk = keys.publicKey.substring(2);
-    final initHash = _hash('${creationCode.trim()}${_addr(entryPoint)}$pk');
+    final initHash =
+        _hash('${creationCode.trim()}${_addr(entryPoint)}$pk${_addr(factory)}');
     final predicted = _hash(
         'ff${EthereumAddress.fromHex(factory).hexNo0x}${word(BigInt.zero)}$initHash');
     return Account._('0x${predicted.substring(24)}', factory,
@@ -138,7 +139,7 @@ class Transfer {
       },
       'callData':
           '${_selector('transfer(address,uint256)')}${_addr(recipient)}${word(amount)}',
-      'verificationGasLimit': _qty(BigInt.from(undeployed ? 2000000 : 400000)),
+      'verificationGasLimit': _qty(BigInt.from(undeployed ? 475000 : 400000)),
       'preVerificationGas': _qty(BigInt.from(350000)),
       'callGasLimit': _qty(BigInt.from(100000)),
       'maxFeePerGas': prices['maxFeePerGas'],

@@ -41,7 +41,7 @@ class UserOp:
 def run_smoke(directory, cli, runtime, account_init, ep_init, rpc):
     bundler, ep_creator, account_creator, other, beneficiary = rpc("eth_accounts")[:5]
     ep = install_fixture(rpc, ep_creator, ep_init)
-    # Install a separate copy for the standalone gas control.
+    # Use one stateless verifier for both the account and the standalone gas control.
     verifier = "0x" + output(["cast", "keccak", "EqualFlow disposable verifier"])[-40:]
     check(rpc("eth_getCode", verifier, "latest") == "0x", "verifier address collision")
     rpc("anvil_setCode", verifier, runtime)
@@ -51,7 +51,7 @@ def run_smoke(directory, cli, runtime, account_init, ep_init, rpc):
     pq("keygen", "--key", "key", "--public-key", "pk")
     pk = "0x" + (directory / "pk").read_bytes().hex()
     recipient = "0x" + pk[-40:]
-    args = output(["cast", "abi-encode", "f(address,bytes32)", ep, pk])
+    args = output(["cast", "abi-encode", "f(address,bytes32,address)", ep, pk, verifier])
     account = install_fixture(rpc, account_creator, account_init + args[2:])
     rpc("anvil_setBalance", account, hex(2 * 10**18))
     amount = 10**15
