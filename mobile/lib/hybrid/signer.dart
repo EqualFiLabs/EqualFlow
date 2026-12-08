@@ -54,8 +54,50 @@ String word(BigInt value) {
   return value.toRadixString(16).padLeft(64, '0');
 }
 
-class HybridKeys {
+abstract interface class HybridSigner {
+  EthereumAddress get owner;
+  String get publicKey;
+  Future<String> sign(Uint8List digest);
+}
+
+Future<bool> verifyHybrid(EthereumAddress owner, String publicKey,
+        Uint8List digest, String signature) =>
+    Isolate.run(() {
+      if (digest.length != 32 ||
+          !RegExp(r'^0x[0-9a-fA-F]{15610}$').hasMatch(signature)) {
+        return false;
+      }
+      final raw = bytes(signature), pk = bytes(publicKey);
+      if (pk.length != 32 || (raw[64] != 27 && raw[64] != 28)) return false;
+      final r = eth.bytesToInt(raw.sublist(0, 32)),
+          s = eth.bytesToInt(raw.sublist(32, 64));
+      if (s <= BigInt.zero ||
+          s >
+              BigInt.parse(
+                  '7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0',
+                  radix: 16)) {
+        return false;
+      }
+      final recovered = EthereumAddress.fromPublicKey(
+          eth.ecRecover(digest, eth.MsgSignature(r, s, raw[64])));
+      if (recovered != owner) return false;
+      final check = DynamicLibrary.open('libequalflow_mobile.so')
+          .lookupFunction<_SignNative, _Sign>('equalflow_verify');
+      return using((arena) {
+        final key = arena<Uint8>(32),
+            message = arena<Uint8>(32),
+            sig = arena<Uint8>(7740);
+        key.asTypedList(32).setAll(0, pk);
+        message.asTypedList(32).setAll(0, digest);
+        sig.asTypedList(7740).setAll(0, raw.sublist(65));
+        return check(key, message, sig) == 0;
+      });
+    });
+
+class HybridKeys implements HybridSigner {
+  @override
   final EthereumAddress owner;
+  @override
   final String publicKey;
   final Uint8List _ec;
   final Uint8List _pq;
@@ -82,6 +124,7 @@ class HybridKeys {
         }
       });
 
+  @override
   Future<String> sign(Uint8List digest) => Isolate.run(() {
         final pq = _native(_pq, digest);
         final ec = eth.sign(digest, _ec);

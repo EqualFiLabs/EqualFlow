@@ -79,15 +79,20 @@ Rpc localRpc(int port) {
             })))
         .timeout(const Duration(seconds: 60));
     final reply = jsonDecode(response.body) as Map<String, dynamic>;
+    if (reply['id'] != 1 || reply['jsonrpc'] != '2.0') {
+      throw StateError('Invalid local RPC envelope.');
+    }
     if (reply['error'] != null) {
       throw RpcRejected(method, reply['error']['code'] as int?);
     }
-    if (reply['id'] != 1 || !reply.containsKey('result')) {
+    if (!reply.containsKey('result')) {
       throw StateError('Invalid local RPC reply.');
     }
     return reply['result'];
   };
 }
+
+enum Settlement { pending, confirmed, reverted, superseded }
 
 class Transfer {
   final Rpc chain;
@@ -120,14 +125,7 @@ class Transfer {
       throw const FormatException('Invalid transfer.');
     }
     await checkNetwork(account);
-    final nonce = BigInt.parse(await chain('eth_call', [
-      {
-        'to': entryPoint,
-        'data':
-            '${_selector('getNonce(address,uint192)')}${_addr(account.address)}${word(BigInt.zero)}'
-      },
-      'latest'
-    ]));
+    final nonce = await _nonce(account.address, 'latest');
     final undeployed =
         await chain('eth_getCode', [account.address, 'latest']) == '0x';
     final prices =
@@ -149,11 +147,12 @@ class Transfer {
     });
   }
 
-  Future<void> submit(Operation op, Future<String> Function(Uint8List) sign,
+  Future<void> submit(Operation op, HybridSigner signer,
       Future<void> Function(Operation signed) beforeSubmission) async {
     final digest = op.digest;
-    final signature = await sign(bytes(digest));
-    if (!RegExp(r'^0x[0-9a-fA-F]{15610}$').hasMatch(signature)) {
+    final signature = await signer.sign(bytes(digest));
+    if (!await verifyHybrid(
+        signer.owner, signer.publicKey, bytes(digest), signature)) {
       throw StateError('Both signatures are required.');
     }
     final signed = Operation({...op.fields, 'signature': signature});
@@ -169,17 +168,68 @@ class Transfer {
     }
   }
 
-  Future<bool?> receipt(String hash, String sender) async {
-    final r = await bundler('eth_getUserOperationReceipt', [hash]);
-    if (r == null) return null;
-    if (r['userOpHash'] != hash ||
-        r['sender'].toString().toLowerCase() != sender ||
-        r['entryPoint'].toString().toLowerCase() != entryPoint ||
-        r['success'] is! bool ||
-        BigInt.parse(r['receipt']['status']) != BigInt.one) {
-      throw StateError('Unexpected operation receipt.');
+  Future<BigInt> _nonce(String sender, String block) async =>
+      BigInt.parse(await chain('eth_call', [
+        {
+          'to': entryPoint,
+          'data':
+              '${_selector('getNonce(address,uint192)')}${_addr(sender)}${word(BigInt.zero)}'
+        },
+        block
+      ]));
+
+  Future<Settlement> receipt(Operation op) async {
+    final hash = op.digest, sender = op.fields['sender']!;
+    final nonce = BigInt.parse(op.fields['nonce']!);
+    final topics = [
+      '0x${_textHash('UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)')}',
+      hash,
+      '0x${_addr(sender)}',
+      '0x${word(BigInt.zero)}'
+    ];
+    final hint = await bundler('eth_getUserOperationReceipt', [hash]);
+    String tx;
+    if (hint == null) {
+      final block = await chain('eth_blockNumber', []) as String;
+      if (await _nonce(sender, block) <= nonce) return Settlement.pending;
+      final logs = await chain('eth_getLogs', [
+        {
+          'address': entryPoint,
+          'topics': topics,
+          'fromBlock': 'earliest',
+          'toBlock': block,
+        }
+      ]) as List;
+      if (logs.isEmpty) return Settlement.superseded;
+      tx = logs.single['transactionHash'] as String;
+    } else {
+      if (hint['userOpHash'] != hash ||
+          hint['sender'].toString().toLowerCase() != sender ||
+          hint['entryPoint'].toString().toLowerCase() != entryPoint ||
+          BigInt.parse(hint['nonce']) != nonce) {
+        throw StateError('Unexpected operation receipt.');
+      }
+      tx = hint['receipt']['transactionHash'] as String;
     }
-    return r['success'] as bool;
+    final receipt = await chain('eth_getTransactionReceipt', [tx]);
+    if (receipt == null) return Settlement.pending;
+    if (receipt['transactionHash'] != tx ||
+        BigInt.parse(receipt['status']) != BigInt.one) {
+      throw StateError('Unexpected bundle receipt.');
+    }
+    final event = (receipt['logs'] as List).singleWhere((log) =>
+        log['address'].toString().toLowerCase() == entryPoint &&
+        log['removed'] != true &&
+        jsonEncode(log['topics']) == jsonEncode(topics));
+    final data = bytes(event['data']);
+    if (data.length != 128 || eth.bytesToInt(data.sublist(0, 32)) != nonce) {
+      throw StateError('Unexpected EntryPoint event.');
+    }
+    final success = eth.bytesToInt(data.sublist(32, 64));
+    if (success != BigInt.one && success != BigInt.zero) {
+      throw StateError('Invalid execution result.');
+    }
+    return success == BigInt.one ? Settlement.confirmed : Settlement.reverted;
   }
 }
 

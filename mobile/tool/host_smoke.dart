@@ -22,10 +22,13 @@ Future<void> main() async {
   for (var i = 0; i < 2; ++i) {
     final before = await balance();
     final op = await network.prepare(a, recipient, parseEth('0.001'));
-    await network.submit(op, restored.sign, (_) async {});
+    await network.submit(op, restored, (_) async {});
     for (var attempt = 0; attempt < 120; attempt++) {
-      if (await network.receipt(op.digest, a.address) == true) break;
+      if (await network.receipt(op) == Settlement.confirmed) break;
       await Future<void>.delayed(const Duration(milliseconds: 500));
+    }
+    if (await network.receipt(op) != Settlement.confirmed) {
+      throw StateError('Missing confirmed operation.');
     }
     if (await balance() - before != parseEth('0.001')) {
       throw StateError('Transfer did not settle.');

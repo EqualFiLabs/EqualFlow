@@ -1,10 +1,14 @@
+import 'dart:typed_data';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pqc_wallet/hybrid/signer.dart';
 import 'package:pqc_wallet/hybrid/transfer.dart';
 import 'package:pqc_wallet/main.dart';
 import 'package:pqc_wallet/services/key_value_store.dart';
 import 'package:pqc_wallet/services/secure_storage.dart';
+import 'package:web3dart/web3dart.dart';
 
 // Exercise Android secure storage without touching an installed wallet's keys.
 class _TestStorage implements KeyValueStore {
@@ -19,6 +23,21 @@ class _TestStorage implements KeyValueStore {
   @override
   Future<void> delete(String key) =>
       SecureStorage.instance.delete('$prefix/$key');
+}
+
+class _DamagedProof implements HybridSigner {
+  final HybridKeys keys;
+  _DamagedProof(this.keys);
+  @override
+  EthereumAddress get owner => keys.owner;
+  @override
+  String get publicKey => keys.publicKey;
+  @override
+  Future<String> sign(Uint8List digest) async {
+    final proof = bytes(await keys.sign(digest));
+    proof[proof.length - 1] ^= 1;
+    return hex(proof);
+  }
 }
 
 void main() {
@@ -118,6 +137,24 @@ void main() {
     expect(find.text('Transfer confirmed.'), findsOneWidget);
     expect(await balance() - before, parseEth('0.001'));
     expect(await chain('eth_getCode', [original, 'latest']), isNot('0x'));
+    final next = await network.prepare(
+        Account.predict(await HybridKeys.restore(phrase), factory,
+            await rootBundle.loadString('assets/hybrid-account.hex')),
+        recipient,
+        parseEth('0.001'));
+    expect(next.fields['nonce'], '0x1');
+    var broadcasts = 0, pendingWrites = 0;
+    final guarded = Transfer(chain, (method, params) async {
+      broadcasts++;
+      return network.bundler(method, params);
+    });
+    await expectLater(
+        guarded.submit(next, _DamagedProof(await HybridKeys.restore(phrase)),
+            (_) async => pendingWrites++),
+        throwsStateError);
+    expect(broadcasts, 0);
+    expect(pendingWrites, 0);
+    expect(await balance() - before, parseEth('0.001'));
     for (final store in [
       _TestStorage('smoke/$id/create'),
       _TestStorage('smoke/$id/restore')

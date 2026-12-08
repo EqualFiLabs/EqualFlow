@@ -1,5 +1,22 @@
+import 'dart:typed_data';
+import 'dart:convert';
+import 'package:pqc_wallet/hybrid/signer.dart';
+import 'package:web3dart/crypto.dart' as eth;
+import 'package:web3dart/web3dart.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pqc_wallet/hybrid/transfer.dart';
+
+class _Unavailable implements HybridSigner {
+  final String? output;
+  _Unavailable(this.output);
+  @override
+  EthereumAddress get owner => EthereumAddress.fromHex('0x${'12' * 20}');
+  @override
+  String get publicKey => '0x${'01' * 32}';
+  @override
+  Future<String> sign(Uint8List digest) async =>
+      output ?? (throw StateError('signer unavailable'));
+}
 
 void main() {
   final op = Operation({
@@ -22,14 +39,61 @@ void main() {
     var requests = 0, records = 0;
     final net = Transfer((method, params) async => requests++,
         (method, params) async => requests++);
-    await expectLater(
-        net.submit(op, (_) async => throw StateError('signer unavailable'),
-            (_) async => records++),
-        throwsStateError);
-    await expectLater(
-        net.submit(op, (_) async => '0x${'aa' * 65}', (_) async => records++),
-        throwsStateError);
+    for (final invalid in [null, '0x${'aa' * 65}', '0x${'00' * 7805}']) {
+      await expectLater(
+          net.submit(op, _Unavailable(invalid), (_) async => records++),
+          throwsStateError);
+    }
     expect(records, 0);
     expect(requests, 0);
+  });
+  test('settlement uses the chain event and reconciles a consumed nonce',
+      () async {
+    final sender = op.fields['sender']!;
+    var logs = <Map<String, dynamic>>[];
+    var hint = <String, dynamic>{
+      'userOpHash': op.digest,
+      'sender': sender,
+      'entryPoint': entryPoint,
+      'nonce': '0x0',
+      'success': true,
+      'receipt': {'transactionHash': '0x01'}
+    };
+    final network = Transfer(
+        (method, params) async => switch (method) {
+              'eth_getTransactionReceipt' => {
+                  'transactionHash': '0x01',
+                  'status': '0x1',
+                  'logs': logs
+                },
+              'eth_blockNumber' => '0x1',
+              'eth_call' => '0x1',
+              'eth_getLogs' => logs,
+              _ => throw StateError(method),
+            },
+        (_, params) async => hint.isEmpty ? null : hint);
+    await expectLater(network.receipt(op), throwsStateError);
+    final topics = [
+      hex(eth.keccak256(Uint8List.fromList(utf8.encode(
+          'UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)')))),
+      op.digest,
+      '0x${sender.substring(2).padLeft(64, '0')}',
+      '0x${'00' * 32}'
+    ];
+    logs = [
+      {
+        'address': entryPoint,
+        'topics': topics,
+        'transactionHash': '0x01',
+        'data': '0x${'00' * 128}'
+      }
+    ];
+    expect(await network.receipt(op), Settlement.reverted);
+    hint = {};
+    logs.single['data'] =
+        '0x${word(BigInt.zero)}${word(BigInt.one)}${'00' * 64}';
+    expect(await network.receipt(op), Settlement.confirmed);
+    logs = [];
+    expect(await network.receipt(op), Settlement.superseded);
   });
 }

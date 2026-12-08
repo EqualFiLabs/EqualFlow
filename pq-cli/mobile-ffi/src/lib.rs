@@ -28,3 +28,20 @@ pub unsafe extern "C" fn equalflow_sign(
     }
     catch_unwind(|| unsafe { output.write(equalflow_pq::sign(&*seed, &*digest)) }).map_or(1, |_| 0)
 }
+
+/// # Safety
+/// All inputs must be valid, readable buffers of the declared sizes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn equalflow_verify(
+    key: *const [u8; PUB_KEY_SIZE],
+    digest: *const [u8; MESSAGE_LEN],
+    signature: *const [u8; SIG_SIZE],
+) -> i32 {
+    if key.is_null() || digest.is_null() || signature.is_null() {
+        return 1;
+    }
+    match catch_unwind(|| unsafe { equalflow_pq::verify(&*key, &*digest, &*signature) }) {
+        Ok(true) => 0,
+        _ => 1,
+    }
+}

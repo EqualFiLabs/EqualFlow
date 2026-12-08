@@ -178,15 +178,19 @@ class _WalletPageState extends State<WalletPage> {
       'equalflow/hybrid/v1/pending/${account.address}';
 
   Future<void> _checkReceipt() async {
-    final account = _account!, hash = _pending!.digest;
-    final success = await widget.network.receipt(hash, account.address);
-    if (success == null) {
+    final account = _account!;
+    final result = await widget.network.receipt(_pending!);
+    if (result == Settlement.pending) {
       _status = 'Awaiting inclusion. Check the receipt before sending again.';
       return;
     }
     await widget.store.delete(_pendingKey(account));
     _pending = null;
-    _status = success ? 'Transfer confirmed.' : 'Transfer reverted.';
+    _status = switch (result) {
+      Settlement.confirmed => 'Transfer confirmed.',
+      Settlement.reverted => 'Transfer reverted.',
+      _ => 'Another operation used this nonce.',
+    };
   }
 
   Future<void> _send() async {
@@ -212,14 +216,16 @@ class _WalletPageState extends State<WalletPage> {
             ));
     if (approved != true || !mounted || !await _authenticate()) return;
     try {
-      await widget.network.submit(op, keys.sign, (signed) async {
+      await widget.network.submit(op, keys, (signed) async {
         await widget.store
             .write(_pendingKey(account), jsonEncode(signed.fields));
         _pending = signed;
       });
-    } on RpcRejected {
-      await widget.store.delete(_pendingKey(account));
-      _pending = null;
+    } on RpcRejected catch (e) {
+      if ([-32500, -32502, -32507, -32602].contains(e.code)) {
+        await widget.store.delete(_pendingKey(account));
+        _pending = null;
+      }
       rethrow;
     }
     await _checkReceipt();
