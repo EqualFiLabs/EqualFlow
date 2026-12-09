@@ -8,6 +8,8 @@ import 'package:web3dart/web3dart.dart';
 
 import 'signer.dart';
 
+part 'ethlabs.dart';
+
 const entryPoint = '0x433709009b8330fda32311df1c2afa402ed8d009';
 const factoryCodeHash =
     '0x73b6f64c9849f183c8c2dc86575f90d889690263716537b382744b497eaa88da';
@@ -105,8 +107,8 @@ BigInt _gasQuantity(dynamic value, String field, {bool allowZero = false}) {
   throw GasQuoteException('Bundler returned an invalid $field.');
 }
 
-Future<Operation> estimateTransferGas(
-    Rpc bundler, Map<String, String> fields) async {
+Future<Operation> estimateTransferGas(Rpc bundler, Map<String, String> fields,
+    {String signaturePrefix = ''}) async {
   final maxFee = _gasQuantity(fields['maxFeePerGas'], 'maxFeePerGas');
   final priority = _gasQuantity(
       fields['maxPriorityFeePerGas'], 'maxPriorityFeePerGas',
@@ -116,7 +118,7 @@ Future<Operation> estimateTransferGas(
         'Priority fee exceeds the maximum gas price.');
   }
   final estimate = await bundler('eth_estimateUserOperationGas', [
-    {...fields, 'signature': '0x${'ff' * pqSignatureBytes}'},
+    {...fields, 'signature': '0x$signaturePrefix${'ff' * pqSignatureBytes}'},
     entryPoint
   ]);
   if (estimate is! Map) {
@@ -165,6 +167,24 @@ class Transfer {
     }
   }
 
+  Future<Map<String, String>> _fees() async {
+    final quote = await bundler('pimlico_getUserOperationGasPrice', []);
+    final prices = quote is Map ? quote['fast'] : null;
+    if (prices is! Map ||
+        prices['maxFeePerGas'] is! String ||
+        prices['maxPriorityFeePerGas'] is! String) {
+      throw const GasQuoteException('Bundler returned an invalid gas price.');
+    }
+    return {
+      'maxFeePerGas': prices['maxFeePerGas'],
+      'maxPriorityFeePerGas': prices['maxPriorityFeePerGas']
+    };
+  }
+
+  String get _signaturePrefix => '';
+  String _transferData(String recipient, BigInt amount) =>
+      '${_selector('transfer(address,uint256)')}${_addr(recipient)}${word(amount)}';
+
   Future<Operation> prepare(
       Account account, String recipient, BigInt amount) async {
     if (amount <= BigInt.zero ||
@@ -184,12 +204,8 @@ class Transfer {
     final nonce = await _nonce(account.address, 'latest');
     final undeployed =
         await chain('eth_getCode', [account.address, 'latest']) == '0x';
-    final quote = await bundler('pimlico_getUserOperationGasPrice', []);
-    final prices = quote is Map ? quote['fast'] : null;
-    if (prices is! Map ||
-        prices['maxFeePerGas'] is! String ||
-        prices['maxPriorityFeePerGas'] is! String) {
-      throw const GasQuoteException('Bundler returned an invalid gas price.');
+    if (undeployed && account.factoryData.isEmpty) {
+      throw StateError('The restored wallet is no longer deployed.');
     }
     final fields = <String, String>{
       'sender': account.address,
@@ -198,12 +214,11 @@ class Transfer {
         'factory': account.factory,
         'factoryData': account.factoryData
       },
-      'callData':
-          '${_selector('transfer(address,uint256)')}${_addr(recipient)}${word(amount)}',
-      'maxFeePerGas': prices['maxFeePerGas'],
-      'maxPriorityFeePerGas': prices['maxPriorityFeePerGas'],
+      'callData': _transferData(recipient, amount),
+      ...await _fees(),
     };
-    return estimateTransferGas(bundler, fields);
+    return estimateTransferGas(bundler, fields,
+        signaturePrefix: _signaturePrefix);
   }
 
   Future<void> submit(Operation op, PqSigner signer,
@@ -213,7 +228,10 @@ class Transfer {
     if (!await verifyPq(signer.publicKey, bytes(digest), signature)) {
       throw StateError('Invalid leanSPHINCS signature.');
     }
-    final signed = Operation({...op.fields, 'signature': signature});
+    final signed = Operation({
+      ...op.fields,
+      'signature': '0x$_signaturePrefix${signature.substring(2)}'
+    });
     await beforeSubmission(signed);
     await broadcast(signed);
   }

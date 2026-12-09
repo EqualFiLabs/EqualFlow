@@ -121,3 +121,5 @@ Run `make pq-bundler-compat` with the bundler-smoke prerequisites. The test star
 | EqualFlow repeat | 8,288 | 96 bytes over | Accepted and settled |
 
 The target prints the gas quote, final signed limits, encoded size and admission outcome separately. Each accepted operation must have a matching EntryPoint event, successful execution, the expected ETH balance changes and a fee within its signed maximum. If the first PQ transfer is rejected, the harness directly executes that same signed operation on the disposable chain to prepare the repeat case and reports the changed admission result as a test failure. The existing patched-Alto smoke remains a separate comparison. Public operators can enforce the 8,192-byte rule even when this local Rundler release admits the same operation. [ERC-7562, LIM-010](https://eips.ethereum.org/EIPS/eip-7562#limitations)
+
+The side-by-side Ethlabs integration runs the EqualFlow CLI signer and restored mobile signer against one upstream account through stock Rundler. Use `make pq-ethlabs-smoke` on a Linux host or supply `DEVICE` for Android. [Restore and rotation instructions](docs/mobile.md#side-by-side-ethlabs-account)

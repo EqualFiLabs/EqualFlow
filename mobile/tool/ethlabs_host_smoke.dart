@@ -1,0 +1,34 @@
+import 'dart:io';
+import 'package:bip39/bip39.dart' as bip39;
+import 'package:pqc_wallet/pq/signer.dart';
+import 'package:pqc_wallet/pq/transfer.dart';
+
+Future<void> main() async {
+  final words = bip39.generateMnemonic();
+  final pk = (await PqKeys.restore(words)).publicKey;
+  stdout.writeln('ROTATION_PUBLIC_KEY=$pk');
+  final network = EthlabsTransfer(
+      localRpc(const int.fromEnvironment('CHAIN_PORT')),
+      localRpc(const int.fromEnvironment('BUNDLER_PORT')));
+  const address = String.fromEnvironment('WALLET_ADDRESS');
+  // owner() selector. Wait for the independent CLI's settled rotation.
+  for (var i = 0; i < 120; i++) {
+    if (await network.chain('eth_call', [
+          {'to': address, 'data': '0x8da5cb5b'},
+          'latest'
+        ]) ==
+        pk) {
+      break;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  }
+  final restored = await PqKeys.restore(words);
+  final op = await network.prepare(EthlabsAccount(address, restored.publicKey),
+      const String.fromEnvironment('RECIPIENT'), parseEth('0.001'));
+  await network.submit(op, restored, (_) async {});
+  for (var i = 0; i < 120; i++) {
+    if (await network.receipt(op) == Settlement.confirmed) return;
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+  }
+  throw StateError('Missing mobile transfer receipt.');
+}

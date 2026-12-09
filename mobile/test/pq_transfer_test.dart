@@ -38,6 +38,27 @@ void main() {
     'preVerificationGas': '0x100',
     'callGasLimit': '0x200',
   };
+  test('Ethlabs restore checks the deployed proxy before accepting an owner',
+      () async {
+    final net = EthlabsTransfer(
+        (method, args) async => switch (method) {
+              'eth_chainId' => '0x7a69',
+              'eth_blockNumber' => '0x1',
+              'eth_getCode' => '0x',
+              _ => fail(method)
+            },
+        (method, args) async => fail(method));
+    final account = EthlabsAccount(partial['sender']!, '0x${'01' * 32}');
+    expect(account.address, partial['sender']);
+    await expectLater(
+        net.checkAccount(account), throwsA(isA<GasQuoteException>()));
+  });
+  test('Ethlabs gas estimate includes the type byte and full proof', () async {
+    await estimateTransferGas((method, args) async {
+      expect(args.first['signature'], '0x00${'ff' * 7740}');
+      return quote;
+    }, partial, signaturePrefix: '00');
+  });
   test('estimate the exact transfer and bind the final gas and fee to approval',
       () async {
     for (final deploy in [true, false]) {

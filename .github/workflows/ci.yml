@@ -125,4 +125,6 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          script: make pq-mobile-smoke DEVICE=emulator-5554
+          script: |
+            make pq-mobile-smoke DEVICE=emulator-5554
+            make pq-ethlabs-smoke DEVICE=emulator-5554

@@ -15,11 +15,19 @@ void main() => runApp(MaterialApp(
     theme: cyberpunkTheme(),
     home: WalletPage(
       store: SecureStorage.instance,
-      network: Transfer(
-          localRpc(const int.fromEnvironment('CHAIN_PORT', defaultValue: 8545)),
-          localRpc(const int.fromEnvironment('ALTO_PORT', defaultValue: 4337))),
+      network: localNetwork(),
       factory: const String.fromEnvironment('PQ_FACTORY'),
     )));
+
+Transfer localNetwork() {
+  final chain =
+      localRpc(const int.fromEnvironment('CHAIN_PORT', defaultValue: 8545));
+  final bundler = localRpc(const int.fromEnvironment('BUNDLER_PORT',
+      defaultValue: int.fromEnvironment('ALTO_PORT', defaultValue: 4337)));
+  return const bool.fromEnvironment('ETHLABS')
+      ? EthlabsTransfer(chain, bundler)
+      : Transfer(chain, bundler);
+}
 
 class WalletPage extends StatefulWidget {
   final KeyValueStore store;
@@ -35,7 +43,10 @@ class WalletPage extends StatefulWidget {
 }
 
 class _WalletPageState extends State<WalletPage> {
-  static const backupKey = 'equalflow/pq/v1/phrase';
+  bool get _ethlabs => widget.network is EthlabsTransfer;
+  static const _originalBackup = 'equalflow/pq/v1/phrase';
+  static const _ethlabsBackup = 'equalflow/ethlabs/v1/backup';
+  String get backupKey => _ethlabs ? _ethlabsBackup : _originalBackup;
   final _recipient = TextEditingController(), _amount = TextEditingController();
   Account? _account;
   PqKeys? _keys;
@@ -77,7 +88,8 @@ class _WalletPageState extends State<WalletPage> {
     if (!mounted) return false;
     if (!exists) {
       if (!allowSetup) return false;
-      if (await widget.store.read(backupKey) != null) {
+      if (await widget.store.read(_originalBackup) != null ||
+          await widget.store.read(_ethlabsBackup) != null) {
         _status =
             'Wallet PIN unavailable. Restore your backup on a fresh installation.';
         return false;
@@ -134,8 +146,32 @@ class _WalletPageState extends State<WalletPage> {
     return accepted == true ? generated ?? entered.trim() : null;
   }
 
+  Future<void> _replacementKey() async {
+    if (!await _authenticate(allowSetup: true) || !mounted) return;
+    final words = await _phraseDialog(bip39.generateMnemonic());
+    if (words == null) return;
+    final keys = await PqKeys.restore(words);
+    if (!mounted) return;
+    await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                scrollable: true,
+                title: const Text('Replacement public key'),
+                content: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Text(
+                      'Keep the original account address with your saved words. Give only this public key to the current owner for rotation.'),
+                  SelectableText(keys.publicKey,
+                      key: const Key('replacement-key')),
+                ]),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Done'))
+                ]));
+  }
+
   Future<void> _open(String action) async {
-    if (!RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(widget.factory)) {
+    if (!_ethlabs && !RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(widget.factory)) {
       _status = 'Configure the local account factory to open your wallet.';
       return;
     }
@@ -144,7 +180,10 @@ class _WalletPageState extends State<WalletPage> {
     }
     final existing = await widget.store.read(backupKey);
     if (!mounted) return;
-    String? phrase = existing;
+    final backup =
+        _ethlabs && existing != null ? jsonDecode(existing) as Map : null;
+    String? phrase = backup == null ? existing : backup['phrase'] as String;
+    String? address = backup?['address'] as String?;
     if (action == 'Unlock') {
       if (phrase == null) {
         _status = 'Create or restore a wallet first.';
@@ -157,13 +196,42 @@ class _WalletPageState extends State<WalletPage> {
       }
       phrase = await _phraseDialog(
           action == 'Create wallet' ? bip39.generateMnemonic() : null);
-      if (phrase == null) return;
+      if (phrase == null || !mounted) return;
+      if (_ethlabs) {
+        String entered = '';
+        address = await showDialog<String>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+                    title: const Text('Original wallet address'),
+                    content: TextField(
+                        key: const Key('restore-address'),
+                        onChanged: (v) => entered = v.trim(),
+                        decoration: const InputDecoration(
+                            labelText: 'Deployed Ethlabs account')),
+                    actions: [
+                      TextButton(
+                          onPressed: () => Navigator.pop(ctx),
+                          child: const Text('Cancel')),
+                      FilledButton(
+                          onPressed: () => Navigator.pop(ctx, entered),
+                          child: const Text('Open account'))
+                    ]));
+        if (address == null) return;
+      }
     }
     final keys = await PqKeys.restore(phrase);
-    final account = Account.predict(keys, widget.factory,
-        await rootBundle.loadString('assets/pq-account.hex'));
+    final account = _ethlabs
+        ? EthlabsAccount(address!, keys.publicKey)
+        : Account.predict(keys, widget.factory,
+            await rootBundle.loadString('assets/pq-account.hex'));
     await widget.network.checkAccount(account);
-    if (existing == null) await widget.store.write(backupKey, phrase);
+    if (existing == null) {
+      await widget.store.write(
+          backupKey,
+          _ethlabs
+              ? jsonEncode({'phrase': phrase, 'address': account.address})
+              : phrase);
+    }
     final saved = await widget.store.read(_pendingKey(account));
     _pending = saved == null
         ? null
@@ -176,7 +244,7 @@ class _WalletPageState extends State<WalletPage> {
   }
 
   String _pendingKey(Account account) =>
-      'equalflow/pq/v1/pending/${account.address}';
+      'equalflow/${_ethlabs ? 'ethlabs' : 'pq'}/v1/pending/${account.address}';
 
   Future<void> _checkReceipt() async {
     final account = _account!;
@@ -244,9 +312,13 @@ class _WalletPageState extends State<WalletPage> {
                 style: Theme.of(context).textTheme.headlineMedium),
             const SizedBox(height: 20),
             if (account == null) ...[
+              if (_ethlabs)
+                OutlinedButton(
+                    onPressed: _busy ? null : () => _run(_replacementKey),
+                    child: const Text('Prepare replacement key')),
               for (final action in [
                 'Unlock',
-                'Create wallet',
+                if (!_ethlabs) 'Create wallet',
                 'Restore wallet'
               ])
                 OutlinedButton(
