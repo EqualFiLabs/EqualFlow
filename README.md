@@ -109,3 +109,15 @@ block number during validation. The same signed bytes must produce a successful
 EntryPoint event in simulation and an Alto `-32502` rejection naming `NUMBER`.
 The test checks the nonce, deposit, and balances after rejection.
 [Upstream decoder issue](https://github.com/pimlicolabs/alto/issues/810).
+
+## Stock bundler compatibility
+
+Run `make pq-bundler-compat` with the bundler-smoke prerequisites. The test starts a fresh Prague Anvil chain and the unmodified multi-architecture Rundler v0.11.0 release image pinned by digest. It checks the advertised EntryPoint and sends 0.001 ETH in each case. The small ECDSA control uses the upstream SimpleAccountFactory creation artifact with the local v0.9 EntryPoint constructor argument. The two PQ transfers use the same fresh EqualFlow key, wallet and recipient at successive nonces. The harness uses explicit local fee prices so estimation and admission can be tested independently of a wallet's fee-quote provider. [Rundler release](https://github.com/alchemyplatform/rundler/releases/tag/v0.11.0)
+
+| Transfer | Packed ABI bytes | Canonical size rule | Observed stock Rundler admission |
+|---|---:|---|---|
+| ECDSA control with account creation | 800 | Fits | Accepted and settled |
+| EqualFlow with account creation | 8,352 | 160 bytes over | Accepted and settled |
+| EqualFlow repeat | 8,288 | 96 bytes over | Accepted and settled |
+
+The target prints the gas quote, final signed limits, encoded size and admission outcome separately. Each accepted operation must have a matching EntryPoint event, successful execution, the expected ETH balance changes and a fee within its signed maximum. If the first PQ transfer is rejected, the harness directly executes that same signed operation on the disposable chain to prepare the repeat case and reports the changed admission result as a test failure. The existing patched-Alto smoke remains a separate comparison. Public operators can enforce the 8,192-byte rule even when this local Rundler release admits the same operation. [ERC-7562, LIM-010](https://eips.ethereum.org/EIPS/eip-7562#limitations)

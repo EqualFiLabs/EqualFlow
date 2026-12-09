@@ -70,6 +70,8 @@ jobs:
         run: make pq-userop-smoke
       - name: EntryPoint v0.9 direct and strict Alto transfers
         run: make pq-bundler-smoke
+      - name: Stock Rundler v0.9 compatibility
+        run: make pq-bundler-compat
 
   mobile:
     runs-on: ubuntu-latest
