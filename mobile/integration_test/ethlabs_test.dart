@@ -1,7 +1,10 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pqc_wallet/main.dart';
+import 'package:pqc_wallet/pq/transfer.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 import 'package:pqc_wallet/services/key_value_store.dart';
 import 'package:pqc_wallet/services/secure_storage.dart';
 
@@ -19,18 +22,43 @@ class _Store implements KeyValueStore {
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
-  testWidgets(
-      'create a new Ethlabs wallet and restore a rotated one',
+  testWidgets('create a new Ethlabs wallet and restore a rotated one',
       (t) async {
     const address = String.fromEnvironment('WALLET_ADDRESS');
-    final network = await localNetwork();
+    final network = await localNetwork() as EthlabsTransfer;
+    var dropAcknowledgement = false;
+    String? frozenBlock;
+    final wireSubmissions = <Map<String, String>>[];
+    final walletNetwork = EthlabsTransfer((method, params) async {
+      if (method == 'eth_blockNumber' && frozenBlock != null) {
+        return frozenBlock;
+      }
+      return network.chain(method, params);
+    }, (method, params) async {
+      if (method != 'eth_sendUserOperation' || frozenBlock == null) {
+        return network.bundler(method, params);
+      }
+      wireSubmissions.add(Map<String, String>.from(params.first as Map));
+      if (dropAcknowledgement) {
+        dropAcknowledgement = false;
+        await network.bundler(method, params);
+        throw StateError(
+            'Simulated loss of the bundler response after acceptance.');
+      }
+      try {
+        return await network.bundler(method, params);
+      } finally {
+        // Restore live chain reads after the app resubmits the saved bytes.
+        frozenBlock = null;
+      }
+    }, network.release);
     final ns = 'ethlabs-test/${DateTime.now().microsecondsSinceEpoch}';
-    Future<void> boot(String profile) async {
+    Future<void> boot(String profile, {String? session}) async {
       await t.pumpWidget(MaterialApp(
           home: WalletPage(
-              key: ValueKey(profile),
+              key: ValueKey(session ?? profile),
               store: _Store('$ns/$profile'),
-              network: network,
+              network: walletNetwork,
               factory: '')));
       await t.pumpAndSettle();
     }
@@ -98,21 +126,29 @@ void main() {
     expect(
         t.widget<SelectableText>(find.byKey(const Key('receive-address'))).data,
         address);
-    Future<void> send() async {
+    Future<void> unlock() async {
+      await wait(find.text('Enter wallet PIN'));
+      await t.enterText(dialogFields, '735192');
+      await tap('Unlock');
+    }
+
+    Future<void> startSend({bool first = false}) async {
       await t.enterText(find.byType(TextField).at(0),
           const String.fromEnvironment('RECIPIENT'));
       await t.enterText(find.byType(TextField).at(1), '0.001');
       await tap('Send ETH');
+      final deploymentNotice =
+          find.textContaining('Your first send deploys the wallet.');
+      await wait(find.text('Confirm transfer'));
+      expect(deploymentNotice, first ? findsOneWidget : findsNothing);
       await tap('Confirm');
-      await wait(find.text('Enter wallet PIN'));
-      await t.enterText(dialogFields, '735192');
-      await tap('Unlock');
+      await unlock();
+    }
+
+    Future<void> confirmSend() async {
       for (var i = 0; i < 180; i++) {
         if (find.text('Transfer confirmed.').evaluate().isNotEmpty) break;
-        if (find
-            .text('Awaiting inclusion. Check the receipt before sending again.')
-            .evaluate()
-            .isNotEmpty) {
+        if (find.text('Check receipt').evaluate().isNotEmpty) {
           await tap('Check receipt');
         }
         await t.pump(const Duration(milliseconds: 350));
@@ -120,7 +156,8 @@ void main() {
       expect(find.text('Transfer confirmed.'), findsOneWidget);
     }
 
-    await send();
+    await startSend();
+    await confirmSend();
     await boot('new');
     await tap('Create wallet');
     await pin();
@@ -147,10 +184,50 @@ void main() {
         await network.chain('eth_getBalance', [recipient, 'latest']));
     final before = await balance();
     await network.chain('anvil_setBalance', [created, '0xde0b6b3a7640000']);
-    await send();
+    await tap('Refresh balance');
+    await wait(find.text('1 ETH'));
+    await tap('Copy address');
+    await wait(find.text('Address copied.'));
+    expect((await Clipboard.getData(Clipboard.kTextPlain))?.text, created);
+    await tap('Show receive QR');
+    await wait(find.byKey(const Key('receive-qr')));
+    expect(find.byType(QrImageView), findsOneWidget);
+    await tap('Done');
+    await startSend(first: true);
+    await confirmSend();
     expect(
         await network.chain('eth_getCode', [created, 'latest']), isNot('0x'));
     expect(await balance() - before, BigInt.from(1000000000000000));
+    frozenBlock = await network.chain('eth_blockNumber', []) as String;
+    dropAcknowledgement = true;
+    await startSend();
+    const unconfirmed = 'Submission unconfirmed. Check the receipt or retry.';
+    await wait(find.text(unconfirmed));
+    expect(wireSubmissions, hasLength(1));
+    await boot('new-restore', session: 'reopened');
+    await tap('Unlock');
+    await unlock();
+    await wait(find.text(unconfirmed));
+    expect(find.text('Send ETH'), findsNothing);
+    await tap('Resubmit same transfer');
+    await unlock();
+    await confirmSend();
+    expect(wireSubmissions, hasLength(2));
+    expect(wireSubmissions.last, equals(wireSubmissions.first));
+    expect(await balance() - before, BigInt.from(2000000000000000));
+    final nonce = await network.chain('eth_call', [
+      {
+        'to': entryPoint,
+        'data': '0x35567e1a${created.substring(2).padLeft(64, '0')}${'0' * 64}'
+      },
+      'latest'
+    ]);
+    expect(BigInt.parse(nonce), BigInt.two);
+    expect(
+        await _Store('$ns/new-restore')
+            .read('equalflow/ethlabs/v1/pending/$created'),
+        isNull);
+    debugPrint('ETHLABS_RETRY_CONFIRMED');
     debugPrint('NEW_ETHLABS_WALLET_CONFIRMED');
     for (final profile in ['backup', 'restore', 'new', 'new-restore']) {
       final store = _Store('$ns/$profile');

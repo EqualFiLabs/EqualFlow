@@ -2,6 +2,9 @@ import 'dart:convert';
 import 'package:bip39/bip39.dart' as bip39;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import 'pq/pending_transfer.dart';
 
 import 'pq/signer.dart';
 import 'pq/transfer.dart';
@@ -58,7 +61,8 @@ class _WalletPageState extends State<WalletPage> {
   final _recipient = TextEditingController(), _amount = TextEditingController();
   Account? _account;
   PqKeys? _keys;
-  Operation? _pending;
+  PendingTransfer? _pending;
+  BigInt? _balance;
   String _status = '';
   bool _busy = false;
 
@@ -246,33 +250,97 @@ class _WalletPageState extends State<WalletPage> {
               : phrase);
     }
     final saved = await widget.store.read(_pendingKey(account));
-    _pending = saved == null
-        ? null
-        : Operation(Map<String, String>.from(jsonDecode(saved) as Map));
-    if (_pending != null && _pending!.fields['sender'] != account.address) {
+    final pending = saved == null ? null : PendingTransfer.decode(saved);
+    if (pending != null &&
+        pending.operation.fields['sender'] != account.address) {
       throw StateError('Stored transfer belongs to another account.');
     }
     _keys = keys;
     _account = account;
+    _pending = pending;
+    await _refreshBalance();
+    if (pending != null) await _checkReceipt();
   }
 
   String _pendingKey(Account account) =>
       'equalflow/${_ethlabs ? 'ethlabs' : 'pq'}/v1/pending/${account.address}';
 
+  Future<void> _refreshBalance() async {
+    try {
+      _balance = BigInt.parse(await widget.network
+          .chain('eth_getBalance', [_account!.address, 'latest']));
+    } catch (_) {
+      _balance = null;
+    }
+  }
+
+  Future<void> _savePending(PendingTransfer pending) async {
+    await widget.store.write(_pendingKey(_account!), pending.encode());
+    _pending = pending;
+  }
+
   Future<void> _checkReceipt() async {
-    final account = _account!;
-    final result = await widget.network.receipt(_pending!);
-    if (result == Settlement.pending) {
-      _status = 'Awaiting inclusion. Check the receipt before sending again.';
+    final Settlement result;
+    try {
+      result = await widget.network.receipt(_pending!.operation);
+    } catch (_) {
+      _status = 'Could not check confirmation. Try again when connected.';
       return;
     }
-    await widget.store.delete(_pendingKey(account));
+    if (result == Settlement.pending) return;
+    await widget.store.delete(_pendingKey(_account!));
     _pending = null;
     _status = switch (result) {
       Settlement.confirmed => 'Transfer confirmed.',
-      Settlement.reverted => 'Transfer reverted.',
-      _ => 'Another operation used this nonce.',
+      Settlement.reverted =>
+        'Transfer failed onchain. A network fee may have been charged.',
+      Settlement.superseded => 'Another operation used this nonce.',
+      Settlement.pending => throw StateError('Transfer still pending.'),
     };
+    await _refreshBalance();
+  }
+
+  Future<void> _resubmit() async {
+    if (!await _authenticate()) return;
+    await _checkReceipt();
+    final pending = _pending;
+    // A fresh receipt check prevents retrying an already resolved operation.
+    if (pending == null || _status.isNotEmpty) return;
+    try {
+      await widget.network.broadcast(pending.operation);
+      await _savePending(
+          PendingTransfer(pending.operation, acknowledged: true));
+    } catch (_) {
+      // A retry may race an earlier inclusion or receive an already-known
+      // response. Preserve the signed operation until the chain resolves it.
+      await _checkReceipt();
+      if (_pending != null && _status.isEmpty) {
+        _status =
+            'Retry was not acknowledged. Check confirmation before sending again.';
+      }
+      return;
+    }
+    await _checkReceipt();
+  }
+
+  Future<void> _receiveQr(Account account) async {
+    await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: const Text('Receive ETH'),
+                scrollable: true,
+                content: Center(
+                    child: QrImageView(
+                        key: const Key('receive-qr'),
+                        data: 'ethereum:${account.address}@$localChain',
+                        size: 220,
+                        backgroundColor: Colors.white,
+                        semanticsLabel: 'Wallet receive address')),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: const Text('Done'))
+                ]));
   }
 
   Future<void> _send() async {
@@ -286,8 +354,10 @@ class _WalletPageState extends State<WalletPage> {
         builder: (ctx) => AlertDialog(
               scrollable: true,
               title: const Text('Confirm transfer'),
-              content: Text(
-                  '$amount ETH to $recipient\n\nMaximum network fee: ${op.maximumFee} wei'),
+              content: Text('$amount ETH to $recipient\n\n'
+                  '${op.fields.containsKey('factory') ? 'Your first send deploys the wallet. The fee below includes deployment.\n\n' : ''}'
+                  'Maximum network fee: ${formatEth(op.maximumFee)} ETH\n'
+                  'Submission via the configured bundler'),
               actions: [
                 TextButton(
                     onPressed: () => Navigator.pop(ctx),
@@ -299,102 +369,141 @@ class _WalletPageState extends State<WalletPage> {
             ));
     if (approved != true || !mounted || !await _authenticate()) return;
     try {
-      await widget.network.submit(op, keys, (signed) async {
-        await widget.store
-            .write(_pendingKey(account), jsonEncode(signed.fields));
-        _pending = signed;
-      });
+      await widget.network
+          .submit(op, keys, (signed) => _savePending(PendingTransfer(signed)));
     } on RpcRejected catch (e) {
       if ([-32500, -32502, -32507, -32602].contains(e.code)) {
         await widget.store.delete(_pendingKey(account));
         _pending = null;
+        _status = 'Bundler declined the transfer (code ${e.code}).';
+        return;
       }
-      rethrow;
+      if (_pending == null) rethrow;
+      return;
+    } catch (_) {
+      if (_pending == null) rethrow;
+      return;
     }
+    await _savePending(
+        PendingTransfer(_pending!.operation, acknowledged: true));
     await _checkReceipt();
   }
 
   @override
   Widget build(BuildContext context) {
     final account = _account;
+    final pending = _pending;
     return Scaffold(
         appBar: AppBar(title: const Text('EqualFlow')),
         body: SafeArea(
-          child: ListView(padding: const EdgeInsets.all(24), children: [
-            Text('Local ETH wallet',
-                style: Theme.of(context).textTheme.headlineMedium),
-            const SizedBox(height: 20),
-            if (account == null) ...[
-              if (_ethlabs)
-                OutlinedButton(
-                    onPressed: _busy ? null : () => _run(_replacementKey),
-                    child: const Text('Prepare replacement key')),
-              for (final action in [
-                'Unlock',
-                'Create wallet',
-                'Restore wallet'
-              ])
-                OutlinedButton(
-                    onPressed: _busy ? null : () => _run(() => _open(action)),
-                    child: Text(action)),
-            ] else ...[
-              Text('Receive ETH',
-                  style: Theme.of(context).textTheme.titleLarge),
-              SelectableText(account.address,
-                  key: const Key('receive-address')),
-              const SizedBox(height: 24),
-              TextField(
-                  controller: _recipient,
-                  enabled: !_busy,
-                  autocorrect: false,
-                  decoration:
-                      const InputDecoration(labelText: 'Recipient address')),
-              const SizedBox(height: 12),
-              TextField(
-                  controller: _amount,
-                  enabled: !_busy,
-                  keyboardType:
-                      const TextInputType.numberWithOptions(decimal: true),
-                  decoration:
-                      const InputDecoration(labelText: 'Amount in ETH')),
-              if (_pending == null)
-                FilledButton(
-                    onPressed: _busy ? null : () => _run(_send),
-                    child: const Text('Send ETH'))
-              else ...[
-                SelectableText(_pending!.digest),
-                OutlinedButton(
-                    onPressed: _busy ? null : () => _run(_checkReceipt),
-                    child: const Text('Check receipt')),
-                TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () => _run(() async {
-                              if (!await _authenticate()) return;
-                              await _checkReceipt();
-                              if (_pending != null) {
-                                await widget.network.broadcast(_pending!);
-                                await _checkReceipt();
-                              }
-                            }),
-                    child: const Text('Resubmit same transfer')),
-              ],
-              TextButton(
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() {
-                            _keys = null;
-                            _account = null;
-                            _pending = null;
-                            _status = '';
-                            _recipient.clear();
-                            _amount.clear();
-                          }),
-                  child: const Text('Lock')),
-            ],
-            if (_busy) const LinearProgressIndicator(),
-            if (_status.isNotEmpty) Text(_status, key: const Key('status')),
-          ]),
+          child: SingleChildScrollView(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text('Local ETH wallet',
+                        style: Theme.of(context).textTheme.headlineMedium),
+                    const SizedBox(height: 20),
+                    if (_status.isNotEmpty) ...[
+                      Text(_status, key: const Key('status')),
+                      const SizedBox(height: 12),
+                    ],
+                    if (account == null) ...[
+                      if (_ethlabs)
+                        OutlinedButton(
+                            onPressed:
+                                _busy ? null : () => _run(_replacementKey),
+                            child: const Text('Prepare replacement key')),
+                      for (final action in [
+                        'Unlock',
+                        'Create wallet',
+                        'Restore wallet'
+                      ])
+                        OutlinedButton(
+                            onPressed:
+                                _busy ? null : () => _run(() => _open(action)),
+                            child: Text(action)),
+                    ] else ...[
+                      Text('Balance',
+                          style: Theme.of(context).textTheme.titleMedium),
+                      Text(
+                          _balance == null
+                              ? 'Unavailable'
+                              : '${formatEth(_balance!)} ETH',
+                          key: const Key('eth-balance'),
+                          style: Theme.of(context).textTheme.headlineMedium),
+                      const SizedBox(height: 12),
+                      Text('Receive ETH',
+                          style: Theme.of(context).textTheme.titleLarge),
+                      SelectableText(account.address,
+                          key: const Key('receive-address')),
+                      Wrap(spacing: 8, children: [
+                        OutlinedButton(
+                            onPressed: _busy
+                                ? null
+                                : () => _run(() async {
+                                      await Clipboard.setData(
+                                          ClipboardData(text: account.address));
+                                      _status = 'Address copied.';
+                                    }),
+                            child: const Text('Copy address')),
+                        OutlinedButton(
+                            onPressed: _busy ? null : () => _receiveQr(account),
+                            child: const Text('Show receive QR')),
+                        TextButton(
+                            onPressed:
+                                _busy ? null : () => _run(_refreshBalance),
+                            child: const Text('Refresh balance')),
+                      ]),
+                      const SizedBox(height: 24),
+                      if (pending == null) ...[
+                        TextField(
+                            controller: _recipient,
+                            enabled: !_busy,
+                            autocorrect: false,
+                            decoration: const InputDecoration(
+                                labelText: 'Recipient address')),
+                        const SizedBox(height: 12),
+                        TextField(
+                            controller: _amount,
+                            enabled: !_busy,
+                            keyboardType: const TextInputType.numberWithOptions(
+                                decimal: true),
+                            decoration: const InputDecoration(
+                                labelText: 'Amount in ETH')),
+                        FilledButton(
+                            onPressed: _busy ? null : () => _run(_send),
+                            child: const Text('Send ETH')),
+                      ] else ...[
+                        Text(
+                            pending.acknowledged
+                                ? 'Submitted. Awaiting confirmation.'
+                                : 'Submission unconfirmed. Check the receipt or retry.',
+                            key: const Key('transfer-state')),
+                        SelectableText(pending.operation.digest),
+                        OutlinedButton(
+                            onPressed: _busy ? null : () => _run(_checkReceipt),
+                            child: const Text('Check receipt')),
+                        TextButton(
+                            onPressed: _busy ? null : () => _run(_resubmit),
+                            child: const Text('Resubmit same transfer')),
+                      ],
+                      TextButton(
+                          onPressed: _busy
+                              ? null
+                              : () => setState(() {
+                                    _keys = null;
+                                    _account = null;
+                                    _pending = null;
+                                    _balance = null;
+                                    _status = '';
+                                    _recipient.clear();
+                                    _amount.clear();
+                                  }),
+                          child: const Text('Lock')),
+                    ],
+                    if (_busy) const LinearProgressIndicator(),
+                  ])),
         ));
   }
 }

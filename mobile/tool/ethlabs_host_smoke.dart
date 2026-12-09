@@ -36,6 +36,7 @@ Future<void> main() async {
   await network
       .chain('anvil_setBalance', [account.address, '0xde0b6b3a7640000']);
   await send(network, account, fresh);
+  await send(network, account, fresh);
   stdout.writeln('NEW_ETHLABS_WALLET_CONFIRMED');
 }
 
