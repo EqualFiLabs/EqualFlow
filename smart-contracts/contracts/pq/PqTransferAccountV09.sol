@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {HybridTransferAuthorization} from "./HybridTransferAuthorization.sol";
+import {LeanSphincsVerifierContract} from "../vendor/leansphincs/LeanSphincsVerifierContract.sol";
 
-/// @notice Dual-signature ETH account for EntryPoint v0.9.
-contract HybridTransferAccountV09 is HybridTransferAuthorization {
+import {PqTransferAuthorization} from "./PqTransferAuthorization.sol";
+
+/// @notice leanSPHINCS ETH account for EntryPoint v0.9.
+contract PqTransferAccountV09 is PqTransferAuthorization {
     struct PackedUserOperation {
         address sender;
         uint256 nonce;
@@ -17,9 +19,9 @@ contract HybridTransferAccountV09 is HybridTransferAuthorization {
         bytes signature;
     }
 
-    constructor(address ep, address signer, bytes32 publicKey) HybridTransferAuthorization(ep, signer, publicKey) {}
+    constructor(address ep, bytes32 publicKey, LeanSphincsVerifierContract sharedVerifier) PqTransferAuthorization(ep, publicKey, sharedVerifier) {}
 
-    /// @notice Validate both signatures over the EntryPoint's EIP-712 digest and pay any missing prefund.
+    /// @notice Validate the leanSPHINCS signature over the EntryPoint's EIP-712 digest and pay any missing prefund.
     function validateUserOp(PackedUserOperation calldata op, bytes32 digest, uint256 missingAccountFunds)
         public virtual returns (uint256)
     {

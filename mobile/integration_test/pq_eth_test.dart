@@ -3,12 +3,11 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:pqc_wallet/hybrid/signer.dart';
-import 'package:pqc_wallet/hybrid/transfer.dart';
+import 'package:pqc_wallet/pq/signer.dart';
+import 'package:pqc_wallet/pq/transfer.dart';
 import 'package:pqc_wallet/main.dart';
 import 'package:pqc_wallet/services/key_value_store.dart';
 import 'package:pqc_wallet/services/secure_storage.dart';
-import 'package:web3dart/web3dart.dart';
 
 // Exercise Android secure storage without touching an installed wallet's keys.
 class _TestStorage implements KeyValueStore {
@@ -25,11 +24,9 @@ class _TestStorage implements KeyValueStore {
       SecureStorage.instance.delete('$prefix/$key');
 }
 
-class _DamagedProof implements HybridSigner {
-  final HybridKeys keys;
+class _DamagedProof implements PqSigner {
+  final PqKeys keys;
   _DamagedProof(this.keys);
-  @override
-  EthereumAddress get owner => keys.owner;
   @override
   String get publicKey => keys.publicKey;
   @override
@@ -48,7 +45,7 @@ void main() {
     final network = Transfer(localRpc(const int.fromEnvironment('CHAIN_PORT')),
         localRpc(const int.fromEnvironment('ALTO_PORT')));
     final id = DateTime.now().microsecondsSinceEpoch;
-    const factory = String.fromEnvironment('HYBRID_FACTORY');
+    const factory = String.fromEnvironment('PQ_FACTORY');
     var bundlerOffline = false;
     final deviceNetwork = Transfer(network.chain, (method, params) async {
       if (bundlerOffline) throw StateError('Bundler offline');
@@ -162,8 +159,8 @@ void main() {
     expect(await balance() - before, parseEth('0.001'));
     expect(await chain('eth_getCode', [original, 'latest']), isNot('0x'));
     final next = await network.prepare(
-        Account.predict(await HybridKeys.restore(phrase), factory,
-            await rootBundle.loadString('assets/hybrid-account.hex')),
+        Account.predict(await PqKeys.restore(phrase), factory,
+            await rootBundle.loadString('assets/pq-account.hex')),
         recipient,
         parseEth('0.001'));
     expect(next.fields['nonce'], '0x1');
@@ -173,7 +170,7 @@ void main() {
       return network.bundler(method, params);
     });
     await expectLater(
-        guarded.submit(next, _DamagedProof(await HybridKeys.restore(phrase)),
+        guarded.submit(next, _DamagedProof(await PqKeys.restore(phrase)),
             (_) async => pendingWrites++),
         throwsStateError);
     expect(broadcasts, 0);
@@ -183,7 +180,7 @@ void main() {
       _TestStorage('smoke/$id/create'),
       _TestStorage('smoke/$id/restore')
     ]) {
-      await store.delete('equalflow/hybrid/v1/phrase');
+      await store.delete('equalflow/pq/v1/phrase');
       await store.delete('pqcwallet/pin-sha256');
     }
   }, timeout: const Timeout(Duration(minutes: 9)));

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {HybridTransferAccountV09} from "../../contracts/hybrid/HybridTransferAccountV09.sol";
+import {LeanSphincsVerifierContract} from "../../contracts/vendor/leansphincs/LeanSphincsVerifierContract.sol";
+
+import {PqTransferAccountV09} from "../../contracts/pq/PqTransferAccountV09.sol";
 
 /// @notice Strict admission control: an unstaked account reads NUMBER during validation.
-contract BlockNumberPolicyAccount is HybridTransferAccountV09 {
+contract BlockNumberPolicyAccount is PqTransferAccountV09 {
     error GenesisBlock();
 
-    constructor(address ep, address signer, bytes32 publicKey) HybridTransferAccountV09(ep, signer, publicKey) {}
+    constructor(address ep, bytes32 publicKey, LeanSphincsVerifierContract sharedVerifier) PqTransferAccountV09(ep, publicKey, sharedVerifier) {}
 
-    /// @notice Once past genesis, perform the same dual-signature validation as the regular account.
+    /// @notice Once past genesis, perform the same leanSPHINCS validation as the regular account.
     function validateUserOp(PackedUserOperation calldata op, bytes32 digest, uint256 missingAccountFunds)
         public override returns (uint256)
     {

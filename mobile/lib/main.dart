@@ -3,8 +3,8 @@ import 'package:bip39/bip39.dart' as bip39;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'hybrid/signer.dart';
-import 'hybrid/transfer.dart';
+import 'pq/signer.dart';
+import 'pq/transfer.dart';
 import 'services/key_value_store.dart';
 import 'services/pin_service.dart';
 import 'services/secure_storage.dart';
@@ -18,7 +18,7 @@ void main() => runApp(MaterialApp(
       network: Transfer(
           localRpc(const int.fromEnvironment('CHAIN_PORT', defaultValue: 8545)),
           localRpc(const int.fromEnvironment('ALTO_PORT', defaultValue: 4337))),
-      factory: const String.fromEnvironment('HYBRID_FACTORY'),
+      factory: const String.fromEnvironment('PQ_FACTORY'),
     )));
 
 class WalletPage extends StatefulWidget {
@@ -35,10 +35,10 @@ class WalletPage extends StatefulWidget {
 }
 
 class _WalletPageState extends State<WalletPage> {
-  static const backupKey = 'equalflow/hybrid/v1/phrase';
+  static const backupKey = 'equalflow/pq/v1/phrase';
   final _recipient = TextEditingController(), _amount = TextEditingController();
   Account? _account;
-  HybridKeys? _keys;
+  PqKeys? _keys;
   Operation? _pending;
   String _status = '';
   bool _busy = false;
@@ -60,6 +60,8 @@ class _WalletPageState extends State<WalletPage> {
       await action();
     } on FormatException {
       _status = 'Check the recovery phrase, address, or amount and try again.';
+    } on GasQuoteException catch (e) {
+      _status = e.message;
     } on RpcRejected catch (e) {
       _status = e.toString();
     } catch (_) {
@@ -134,8 +136,7 @@ class _WalletPageState extends State<WalletPage> {
 
   Future<void> _open(String action) async {
     if (!RegExp(r'^0x[0-9a-fA-F]{40}$').hasMatch(widget.factory)) {
-      _status =
-          'Configure the local hybrid account factory to open your wallet.';
+      _status = 'Configure the local account factory to open your wallet.';
       return;
     }
     if (!await _authenticate(allowSetup: action != 'Unlock') || !mounted) {
@@ -158,9 +159,9 @@ class _WalletPageState extends State<WalletPage> {
           action == 'Create wallet' ? bip39.generateMnemonic() : null);
       if (phrase == null) return;
     }
-    final keys = await HybridKeys.restore(phrase);
+    final keys = await PqKeys.restore(phrase);
     final account = Account.predict(keys, widget.factory,
-        await rootBundle.loadString('assets/hybrid-account.hex'));
+        await rootBundle.loadString('assets/pq-account.hex'));
     await widget.network.checkAccount(account);
     if (existing == null) await widget.store.write(backupKey, phrase);
     final saved = await widget.store.read(_pendingKey(account));
@@ -175,7 +176,7 @@ class _WalletPageState extends State<WalletPage> {
   }
 
   String _pendingKey(Account account) =>
-      'equalflow/hybrid/v1/pending/${account.address}';
+      'equalflow/pq/v1/pending/${account.address}';
 
   Future<void> _checkReceipt() async {
     final account = _account!;

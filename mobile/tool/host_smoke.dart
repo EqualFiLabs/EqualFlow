@@ -1,16 +1,24 @@
 import 'dart:io';
 import 'package:bip39/bip39.dart' as bip39;
-import 'package:pqc_wallet/hybrid/signer.dart';
-import 'package:pqc_wallet/hybrid/transfer.dart';
+import 'package:pqc_wallet/pq/signer.dart';
+import 'package:pqc_wallet/pq/transfer.dart';
 
 Future<void> main() async {
+  final bundler = localRpc(const int.fromEnvironment('ALTO_PORT'));
+  final rawVerification = <BigInt>[];
   final network = Transfer(localRpc(const int.fromEnvironment('CHAIN_PORT')),
-      localRpc(const int.fromEnvironment('ALTO_PORT')));
-  final code = File('assets/hybrid-account.hex').readAsStringSync();
+      (method, params) async {
+    final result = await bundler(method, params);
+    if (method == 'eth_estimateUserOperationGas') {
+      rawVerification.add(BigInt.parse(result['verificationGasLimit']));
+    }
+    return result;
+  });
+  final code = File('assets/pq-account.hex').readAsStringSync();
   final phrase = bip39.generateMnemonic();
-  final first = await HybridKeys.restore(phrase);
-  final restored = await HybridKeys.restore(phrase);
-  const factory = String.fromEnvironment('HYBRID_FACTORY');
+  final first = await PqKeys.restore(phrase);
+  final restored = await PqKeys.restore(phrase);
+  const factory = String.fromEnvironment('PQ_FACTORY');
   final a = Account.predict(first, factory, code),
       b = Account.predict(restored, factory, code);
   if (a.address != b.address) throw StateError('Restore mismatch');
@@ -33,6 +41,16 @@ Future<void> main() async {
     if (await balance() - before != parseEth('0.001')) {
       throw StateError('Transfer did not settle.');
     }
-    stdout.writeln('Mobile transfer confirmed at nonce ${op.fields['nonce']}');
+    final receipt = await bundler('eth_getUserOperationReceipt', [op.digest]);
+    if (rawVerification.length != i + 1 ||
+        receipt['success'] != true ||
+        BigInt.parse(receipt['actualGasCost']) > op.maximumFee) {
+      throw StateError(
+          'Gas estimate or approved fee did not match settlement.');
+    }
+    stdout.writeln('Confirmed nonce $i, verification gas '
+        '${rawVerification.last} estimated / '
+        '${BigInt.parse(op.fields['verificationGasLimit']!)} signed, '
+        '${BigInt.parse(receipt['receipt']['gasUsed'])} bundle receipt gas.');
   }
 }

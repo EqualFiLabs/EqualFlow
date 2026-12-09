@@ -14,7 +14,6 @@ dependencies:
   ffi: ^2.1.4
   web3dart: ^2.7.3
   bip39: ^1.0.6
-  bip32: ^2.0.0
   crypto: ^3.0.3
   flutter_secure_storage: ^9.0.0
   collection: ^1.18.0
@@ -32,4 +31,4 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - assets/hybrid-account.hex
+    - assets/pq-account.hex

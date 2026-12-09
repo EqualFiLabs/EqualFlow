@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Submit a dual-signed v0.6 UserOperation on a fresh local Prague chain."""
+"""Submit a leanSPHINCS-signed v0.6 UserOperation on a fresh local Prague chain."""
 
 from dataclasses import dataclass, replace
 import hashlib
@@ -10,7 +10,7 @@ import sys
 import tempfile
 from urllib.request import urlopen
 
-from pq_common import encode, install_fixture, mnemonic_file
+from pq_common import encode, install_fixture
 from pq_common import CONTRACTS, build, calldata, check, compile_contract, local_chain, measure, mined_receipt, output
 
 REV = "abff2aca61a8f0934e533d0d352978055fddbd96"
@@ -41,20 +41,17 @@ class UserOp:
 def run_smoke(directory, cli, runtime, account_init, ep_init, rpc):
     bundler, ep_creator, account_creator, other, beneficiary = rpc("eth_accounts")[:5]
     ep = install_fixture(rpc, ep_creator, ep_init)
-    # Install a separate copy for the standalone gas control.
+    # Use one stateless verifier for both the account and the standalone gas control.
     verifier = "0x" + output(["cast", "keccak", "EqualFlow disposable verifier"])[-40:]
     check(rpc("eth_getCode", verifier, "latest") == "0x", "verifier address collision")
     rpc("anvil_setCode", verifier, runtime)
-    keyfile = mnemonic_file(directory)
-    owner = output(["cast", "wallet", "address", "--mnemonic", keyfile])
-    recipient = owner  # A fresh receiver gives each smoke run a fresh operation digest.
-
     def pq(*args):
         subprocess.run([cli, *args], cwd=directory, check=True)
 
     pq("keygen", "--key", "key", "--public-key", "pk")
     pk = "0x" + (directory / "pk").read_bytes().hex()
-    args = output(["cast", "abi-encode", "f(address,address,bytes32)", ep, owner, pk])
+    recipient = "0x" + pk[-40:]
+    args = output(["cast", "abi-encode", "f(address,bytes32,address)", ep, pk, verifier])
     account = install_fixture(rpc, account_creator, account_init + args[2:])
     rpc("anvil_setBalance", account, hex(2 * 10**18))
     amount = 10**15
@@ -75,9 +72,8 @@ def run_smoke(directory, cli, runtime, account_init, ep_init, rpc):
     pq("sign", "--key", "key", "--digest", digest, "--out", "sig")
     pq("verify", "--public-key", "pk", "--digest", digest, "--signature", "sig")
     pq_sig = (directory / "sig").read_bytes()
-    ec_sig = output(["cast", "wallet", "sign", "--no-hash", "--mnemonic", keyfile, digest])
-    check(len(pq_sig) == 7740 and len(bytes.fromhex(ec_sig[2:])) == 65, "unexpected signature format")
-    op = replace(op, signature=ec_sig + pq_sig.hex())
+    check(len(pq_sig) == 7740, "unexpected signature length")
+    op = replace(op, signature="0x" + pq_sig.hex())
     measure(rpc, verifier, calldata(pk, digest, "0x" + pq_sig.hex()), "standalone")
 
     def submit(operation):
@@ -98,12 +94,8 @@ def run_smoke(directory, cli, runtime, account_init, ep_init, rpc):
     signature_error = "AA24 signature error"
     reject("changed recipient", replace(op, call=encode(transfer, other, amount)), signature_error)
     reject("changed amount", replace(op, call=encode(transfer, recipient, amount + 1)), signature_error)
-    reject("only ECDSA valid", replace(op, signature=ec_sig + (pq_sig[:-1] + bytes([pq_sig[-1] ^ 1])).hex()), signature_error)
-    other_digest = f"0x{int(digest, 16) ^ 1:064x}"
-    other_ec = output(["cast", "wallet", "sign", "--no-hash", "--mnemonic", keyfile, other_digest])
-    reject("only leanSPHINCS valid", replace(op, signature=other_ec + pq_sig.hex()), signature_error)
-    reject("missing leanSPHINCS", replace(op, signature=ec_sig), signature_error)
-    reject("missing ECDSA", replace(op, signature="0x" + pq_sig.hex()), signature_error)
+    reject("damaged leanSPHINCS", replace(op, signature="0x" + (pq_sig[:-1] + bytes([pq_sig[-1] ^ 1])).hex()), signature_error)
+    reject("missing signature", replace(op, signature="0x"), signature_error)
 
     data, receipt, trace = submit(op)
     check(int(receipt["status"], 16) == 1, "handleOps reverted")
@@ -134,7 +126,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="equalflow-userop-") as tmp:
             directory = Path(tmp)
             cli, runtime = build(directory)
-            fixture = compile_contract(directory, CONTRACTS / "test/fixtures/HybridTransferAccount.sol")
+            fixture = compile_contract(directory, CONTRACTS / "test/fixtures/PqTransferAccount.sol")
             ep_init = entrypoint_init()
             with local_chain(directory) as rpc:
                 run_smoke(directory, cli, runtime, fixture["bytecode"]["object"], ep_init, rpc)

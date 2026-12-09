@@ -1,26 +1,28 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {LeanSphincsVerifierContract} from "../contracts/vendor/leansphincs/LeanSphincsVerifierContract.sol";
 import {Test} from "forge-std/Test.sol";
 import {IEntryPoint} from "../contracts/interfaces/IEntryPoint.sol";
-import {HybridTransferAccount} from "./fixtures/HybridTransferAccount.sol";
+import {PqTransferAccount} from "./fixtures/PqTransferAccount.sol";
 
-import {HybridTransferAuthorization} from "../contracts/hybrid/HybridTransferAuthorization.sol";
+import {PqTransferAuthorization} from "../contracts/pq/PqTransferAuthorization.sol";
 
-contract HybridTransferAccountTest is Test {
-    HybridTransferAccount private account;
+contract PqTransferAccountTest is Test {
+    LeanSphincsVerifierContract private verifier = new LeanSphincsVerifierContract();
+    PqTransferAccount private account;
     address private ep = makeAddr("entrypoint");
 
     function setUp() public {
-        account = new HybridTransferAccount(ep, makeAddr("owner"), bytes32(uint256(1)));
+        account = new PqTransferAccount(ep, bytes32(uint256(1)), verifier);
         vm.deal(address(account), 1 ether);
     }
 
     function testEntryPointOnly() public {
         IEntryPoint.UserOperation memory op;
-        vm.expectRevert(HybridTransferAuthorization.OnlyEntryPoint.selector);
+        vm.expectRevert(PqTransferAuthorization.OnlyEntryPoint.selector);
         account.validateUserOp(op, bytes32(0), 0);
-        vm.expectRevert(HybridTransferAuthorization.OnlyEntryPoint.selector);
+        vm.expectRevert(PqTransferAuthorization.OnlyEntryPoint.selector);
         account.transfer(payable(address(this)), 1);
     }
 
