@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Exercise a dual-signed native transfer through EntryPoint v0.9."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+from alto_local import RpcError, chain, strict_alto
+from urllib.request import urlopen
+
+from pq_common import (CONTRACTS, build, check, compile_contract, encode, install_fixture,
+                       local_chain, mined_receipt, mnemonic_file, output)
+
+EP = "0x433709009B8330FDa32311DF1C2AFA402eD8D009"
+CREATOR = "0x0A630a99Df908A81115A3022927Be82f9299987e"
+PACKED = "(address,uint256,bytes,bytes,bytes32,uint256,bytes32,bytes,bytes)"
+EVENT = "UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)"
+AMOUNT = 10**15
+
+
+def install_entrypoint(rpc):
+    # Canonical runtimes include the instantiated immutables (EntryPoint, SenderCreator, EIP-712).
+    for address, expected in [(EP, "f0d229c3dc08a14b41cbd87911c96f9180a55c63aabae897a13aa6cf6f64299a"),
+                              (CREATOR, "c595adabcf5209e80dc8885eded4a1f460396a16f7e79c0fe5a81a92c0d5911b")]:
+        url = f"https://sourcify.dev/server/v2/contract/1/{address}?fields=runtimeBytecode.onchainBytecode"
+        with urlopen(url, timeout=45) as response:
+            release = json.load(response)
+        code = release["runtimeBytecode"]["onchainBytecode"]
+        check(release["runtimeMatch"] == "exact_match" and
+              hashlib.sha256(bytes.fromhex(code[2:])).hexdigest() == expected, "v0.9 release mismatch")
+        rpc("anvil_setCode", address, code)
+        check(rpc("eth_getCode", address, "latest") == code, "runtime readback mismatch")
+        nonce = 2 if address == EP else 1  # EntryPoint creates the SenderCreator during construction.
+        rpc("anvil_setNonce", address, hex(nonce))
+        check(int(rpc("eth_getTransactionCount", address, "latest"), 16) == nonce, "fixture nonce mismatch")
+    check(int(query(rpc, "senderCreator()"), 16) == int(CREATOR, 16), "incorrect SenderCreator")
+    parent = rpc("eth_call", {"to": CREATOR, "data": encode("entryPoint()")}, "latest")
+    check(int(parent, 16) == int(EP, 16), "incorrect SenderCreator owner")
+
+
+def query(rpc, method, *args):
+    return rpc("eth_call", {"to": EP, "data": encode(method, *args)}, "latest")
+
+
+def packed(op):
+    def pair(high, low):
+        return f"0x{int(op[high], 16):032x}{int(op[low], 16):032x}"
+    return "(" + ",".join([op["sender"], op["nonce"], "0x", op["callData"],
+                           pair("verificationGasLimit", "callGasLimit"), op["preVerificationGas"],
+                           pair("maxPriorityFeePerGas", "maxFeePerGas"), "0x", op["signature"]]) + ")"
+
+
+def signed(rpc, cli, directory, mnemonic, op):
+    digest = query(rpc, f"getUserOpHash({PACKED})", packed(op))
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        sig = Path(tmp) / "sig"
+        subprocess.run([cli, "sign", "--key", directory / "key", "--digest", digest, "--out", sig], check=True)
+        subprocess.run([cli, "verify", "--public-key", directory / "pk", "--digest", digest, "--signature", sig],
+                       check=True)
+        ec = output(["cast", "wallet", "sign", "--no-hash", "--mnemonic", mnemonic, digest])
+        signature = ec + sig.read_bytes().hex()
+    check(len(bytes.fromhex(signature[2:])) == 7805, "hybrid signature length")
+    return {**op, "signature": signature}, digest
+
+
+def snapshot(rpc, account, recipient):
+    return (int(query(rpc, "getNonce(address,uint192)", account, 0), 16),
+            int(rpc("eth_getBalance", account, "latest"), 16),
+            int(rpc("eth_getBalance", recipient, "latest"), 16),
+            int(query(rpc, "balanceOf(address)", account), 16))
+
+
+def operation_event(logs, account, digest):
+    topics = [output(["cast", "keccak", EVENT]), digest, "0x" + account[2:].lower().zfill(64), "0x" + "00"*32]
+    events = [log for log in logs if log["address"].lower() == EP.lower() and log["topics"] == topics]
+    check(len(events) == 1, "missing matching UserOperationEvent")
+    data = bytes.fromhex(events[0]["data"][2:])
+    check(len(data) == 128, "unexpected event data")
+    return tuple(int.from_bytes(data[i:i+32], "big") for i in range(0, 128, 32))
+
+
+def trace_logs(frame):
+    if "error" not in frame:
+        yield from frame.get("logs", [])
+        for child in frame.get("calls", []):
+            yield from trace_logs(child)
+
+
+def account_validation_gas(rpc, tx_hash, account):
+    trace = rpc("debug_traceTransaction", tx_hash, {"tracer": "callTracer"})
+    selector = output(["cast", "sig", f"validateUserOp({PACKED},bytes32,uint256)"])
+    frames = [c for c in trace["calls"] if c.get("to", "").lower() == account.lower()
+              and c["input"].startswith(selector)]
+    check(len(frames) == 1, "expected one account validation call")
+    return int(frames[0]["gasUsed"], 16)
+
+
+def verify_transfer(rpc, receipt, op, digest, recipient, before, executor):
+    tx = rpc("eth_getTransactionByHash", receipt["transactionHash"])
+    selector = output(["cast", "sig", f"handleOps({PACKED}[],address)"])
+    check(tx["from"].lower() == executor.lower() and tx["to"].lower() == EP.lower()
+          and tx["input"].startswith(selector) and int(receipt["status"], 16) == 1, "unexpected outer transaction")
+    nonce, success, cost, used = operation_event(receipt["logs"], op["sender"], digest)
+    after = snapshot(rpc, op["sender"], recipient)
+    check(success == 1 and nonce == before[0] and after[0] == nonce + 1 and cost > 0 and used > 0,
+          "incorrect operation outcome")
+    check(after[2] - before[2] == AMOUNT and before[1]+before[3]-after[1]-after[3] == AMOUNT + cost,
+          "incorrect ETH transfer or gas settlement")
+    validation = account_validation_gas(rpc, receipt["transactionHash"], op["sender"])
+    print(f"userop={digest} account_validation_gas={validation} transfer_wei={AMOUNT} nonce={nonce}->{after[0]} "
+          f"event_gas={used} cost_wei={cost} calldata_bytes={(len(tx['input'])-2)//2} "
+          f"receipt_gas={int(receipt['gasUsed'],16)}", flush=True)
+    return cost, used
+
+
+def simulate_success(rpc, final, digest, beneficiary, executor):
+    # Confirm the exact final operation can execute before asking Alto to admit it.
+    calldata = encode(f"handleOps({PACKED}[],address)", "[" + packed(final) + "]", beneficiary)
+    simulated = rpc("debug_traceCall", {"from": executor, "to": EP, "data": calldata, "gas": hex(2_000_000)},
+                    "latest", {"tracer": "callTracer", "tracerConfig": {"withLog": True}})
+    nonce, success, _, _ = operation_event(trace_logs(simulated), final["sender"], digest)
+    check("error" not in simulated and nonce == int(final["nonce"], 16) and success == 1, "final operation simulation failed")
+    print(f"Final operation {digest} simulated successfully at nonce {nonce}", flush=True)
+
+
+def prove_policy_rejection(rpc, bundler, executor, directory, cli, mnemonic, op, owner, args, beneficiary):
+    artifact = compile_contract(directory, CONTRACTS / "test/fixtures/BlockNumberPolicyAccount.sol")
+    probe = install_fixture(rpc, rpc("eth_accounts")[4], artifact["bytecode"]["object"] + args[2:])
+    rpc("anvil_setBalance", probe, hex(2 * 10**18))
+    before = snapshot(rpc, probe, owner)
+    signed_probe, digest = signed(rpc, cli, directory, mnemonic, {**op, "sender": probe, "nonce": hex(before[0])})
+    simulate_success(rpc, signed_probe, digest, beneficiary, executor)
+    try:
+        bundler("eth_sendUserOperation", signed_probe, EP)
+    except RpcError as error:
+        check(error.code == -32502 and "banned opcode: NUMBER" in str(error),
+              f"unexpected policy rejection: {error.code} {error}")
+        print(f"Strict policy control: {error.code} {error}", flush=True)
+    else:
+        raise RuntimeError("Alto admitted the block-number policy control")
+    check(snapshot(rpc, probe, owner) == before, "state changed on policy rejection")
+
+
+def smoke(rpc, directory, cli, artifact, container_id=None):
+    executor, creator, beneficiary = rpc("eth_accounts")[:3]
+    install_entrypoint(rpc)
+    mnemonic = mnemonic_file(directory)
+    owner = output(["cast", "wallet", "address", "--mnemonic", mnemonic])
+    subprocess.run([cli, "keygen", "--key", directory / "key", "--public-key", directory / "pk"], check=True)
+    pk = "0x" + (directory / "pk").read_bytes().hex()
+    args = output(["cast", "abi-encode", "f(address,address,bytes32)", EP, owner, pk])
+    account = install_fixture(rpc, creator, artifact["bytecode"]["object"] + args[2:])
+    rpc("anvil_setBalance", account, hex(2*10**18))
+    before = snapshot(rpc, account, owner)
+    op = {"sender": account, "nonce": hex(before[0]), "callData": encode("transfer(address,uint256)", owner, AMOUNT),
+          "verificationGasLimit": hex(400000), "callGasLimit": hex(100000), "preVerificationGas": hex(350000),
+          "maxFeePerGas": hex(3*10**9), "maxPriorityFeePerGas": hex(10**9), "signature": "0x"}
+    direct, digest = signed(rpc, cli, directory, mnemonic, op)
+    data = encode(f"handleOps({PACKED}[],address)", "[" + packed(direct) + "]", beneficiary)
+    tx = rpc("eth_sendTransaction", {"from": executor, "to": EP, "gas": hex(2_000_000), "data": data})
+    print("EntryPoint v0.9 direct", flush=True)
+    verify_transfer(rpc, mined_receipt(rpc, tx), direct, digest, owner, before, executor)
+
+    if container_id:
+        with strict_alto(directory, container_id, rpc, EP) as (bundler, bundler_executor):
+            submit_via_alto(rpc, bundler, bundler_executor, directory, cli, mnemonic, op, owner,
+                            beneficiary, direct["signature"][:132])
+            prove_policy_rejection(rpc, bundler, bundler_executor, directory, cli, mnemonic, op, owner, args, beneficiary)
+
+
+def submit_via_alto(rpc, bundler, bundler_executor, directory, cli, mnemonic, op, owner, beneficiary, prior_ec):
+    def reject(label, invalid, expected_state, reason):
+        try:
+            bundler("eth_sendUserOperation", invalid, EP)
+        except RpcError as e:
+            if reason == "signature":
+                check(e.code == -32507 or (e.code == -32500 and "AA24" in str(e)), f"{label}: wrong error: {e}")
+            else:
+                check(e.code is not None and ("nonce" in str(e).lower() or "AA25" in str(e)),
+                      f"{label}: wrong error: {e}")
+            print(f"{label}: RPC rejection {e.code}: {str(e)[:180]}", flush=True)
+        else:
+            raise RuntimeError(f"Alto accepted {label}")
+        check(snapshot(rpc, account, owner) == expected_state, f"state changed on {label}")
+
+    account = op["sender"]
+    before = snapshot(rpc, account, owner)
+    op.update(nonce=hex(before[0]), **bundler("pimlico_getUserOperationGasPrice")["fast"])
+    provisional, _ = signed(rpc, cli, directory, mnemonic, op)
+    estimates = bundler("eth_estimateUserOperationGas", provisional, EP)
+    for field in ("preVerificationGas", "verificationGasLimit", "callGasLimit"):
+        # Estimation can change signed fields and take the cheap ECDSA failure path.
+        # Keep the directly exercised budgets as floors for the final dual-signed operation.
+        op[field] = hex(max(int(op[field], 16), int(estimates[field], 16) * 12 // 10 + 2000))
+    final, digest = signed(rpc, cli, directory, mnemonic, op)
+    print("Alto gas estimates", estimates, flush=True)
+
+    simulate_success(rpc, final, digest, beneficiary, bundler_executor)
+    check(bundler("eth_sendUserOperation", final, EP) == digest, "Alto returned incorrect operation hash")
+    for _ in range(120):
+        result = bundler("eth_getUserOperationReceipt", digest)
+        if result:
+            break
+        time.sleep(0.5)
+    check(result and result["success"] is True and result["userOpHash"] == digest
+          and result["entryPoint"].lower() == EP.lower() and result["sender"].lower() == account.lower()
+          and int(result["nonce"], 16) == before[0], "missing or mismatched Alto receipt")
+    receipt = mined_receipt(rpc, result["receipt"]["transactionHash"])
+    print("EntryPoint v0.9 via strict Alto", flush=True)
+    cost, used = verify_transfer(rpc, receipt, final, digest, owner, before, bundler_executor)
+    check(cost == int(result["actualGasCost"], 16) and used == int(result["actualGasUsed"], 16),
+          "bundler receipt disagrees with EntryPoint event")
+    settled = snapshot(rpc, account, owner)
+    reject("included nonce replay", final, settled, "nonce")
+    # Test authorization at the next valid nonce so replay rejection cannot mask a signature error.
+    final, _ = signed(rpc, cli, directory, mnemonic, {**op, "nonce": hex(settled[0])})
+    signature = final["signature"]
+    reject("changed recipient", {**final, "callData": encode("transfer(address,uint256)", beneficiary, AMOUNT)}, settled, "signature")
+    reject("changed amount", {**final, "callData": encode("transfer(address,uint256)", owner, AMOUNT+1)}, settled, "signature")
+    reject("ECDSA invalid", {**final, "signature": prior_ec + signature[132:]}, settled, "signature")
+    reject("leanSPHINCS invalid", {**final, "signature": signature[:-2] + f"{int(signature[-2:],16)^1:02x}"}, settled, "signature")
+    reject("missing ECDSA", {**final, "signature": "0x" + signature[132:]}, settled, "signature")
+    reject("missing leanSPHINCS", {**final, "signature": signature[:132]}, settled, "signature")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="equalflow-v09-") as tmp:
+        directory = Path(tmp)
+        cli, _ = build(directory)
+        artifact = compile_contract(directory, CONTRACTS / "contracts/hybrid/HybridTransferAccountV09.sol")
+        if sys.argv[1:] == ["--direct"]:
+            with local_chain(directory) as rpc:
+                smoke(rpc, directory, cli, artifact)
+        else:
+            check(len(sys.argv) == 1, "usage: pq-bundler-smoke [--direct]")
+            with chain() as (ident, rpc):
+                smoke(rpc, directory, cli, artifact, ident)

@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-/// @notice Minimal subset of ERC-4337 EntryPoint used by PQCWallet.
-/// NOTE: This interface matches the parts we call in tests and in production
-/// you will wire the real EntryPoint address on Base.
+/// @notice Unpacked ERC-4337 interface for the v0.6 comparison fixture.
 interface IEntryPoint {
     struct UserOperation {
         address sender;

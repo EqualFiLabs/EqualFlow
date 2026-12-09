@@ -68,6 +68,8 @@ jobs:
         run: make pq-smoke
       - name: Hybrid ERC-4337 transfer on Prague
         run: make pq-userop-smoke
+      - name: EntryPoint v0.9 direct and strict Alto transfers
+        run: make pq-bundler-smoke
 
   mobile:
     runs-on: ubuntu-latest
@@ -89,3 +91,36 @@ jobs:
         run: flutter analyze
       - name: Test
         run: flutter test
+
+
+  mobile-transfer:
+    name: Android hybrid transfer
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.2'
+          cache: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.9.0
+      - name: Prepare Android signer toolchain
+        working-directory: pq-cli
+        run: |
+          rustup target add armv7-linux-androideabi aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --locked --version 4.1.2
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358"
+      - name: Enable runner KVM
+        run: sudo chmod a+rw /dev/kvm
+      - name: Create, restore and transfer through strict Alto
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          script: make pq-mobile-smoke DEVICE=emulator-5554

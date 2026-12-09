@@ -1,28 +1,8 @@
-# PQCWallet
+# EqualFlow
 
-Monorepo for the PQCWallet project, bringing together on-chain smart contracts and a cross-platform mobile app in preparation for post-quantum cryptography.
+EqualFlow’s local ETH wallet uses EntryPoint v0.9. Every outgoing transfer requires ECDSA and layered leanSPHINCS signatures over the same operation digest. The Android app creates and restores the smart account from a 12-word backup. Receiving ETH requires only its address.
 
-## Packages
-
-- `smart-contracts` – Solidity contracts built with Foundry.
-- `mobile` – Flutter application for iOS and Android.
-- `docs` – Project documentation.
-- `ops` – Operational scripts and configuration.
-
-## Digest semantics (canonical)
-
-- Wallet verifies WOTS over `userOpHash`.
-- Aggregator attests EIP-712 with `pqcSigDigest = keccak256(wotsSig||wotsPk||confirm||propose)`.
-- Atomic rotation; `nonce = WOTS index`.
-
-```
-sig =
-  ecdsaSig[65] ||
-  wotsSig[2144] ||       // 67 * 32
-  wotsPk[2144]  ||       // 67 * 32
-  confirmNextCommit[32] ||
-  proposeNextCommit[32]  // total = 4417 bytes
-```
+See [the mobile wallet guide](docs/mobile.md) for the device smoke test and local setup.
 
 ## Post-quantum signing CLI
 
@@ -96,3 +76,37 @@ gas. EntryPoint accounting includes the supplied preVerificationGas allowance.
 The receipt measures the entire one-operation transaction on Prague. The smoke
 covers direct local submission. Bundler mempool admission and public deployment
 are outside its scope.
+
+## EntryPoint v0.9 and strict bundler smoke
+
+Run `make pq-bundler-smoke` with the CLI prerequisites above and a local Docker
+engine. The harness publishes ephemeral Anvil and Alto RPC ports on loopback,
+generates separate disposable account and executor keys, and prepares a native
+transfer of 0.001 ETH. To exercise only the direct transfer, run
+`python3 -B scripts/pq-bundler-smoke --direct`.
+
+The fixture installs the canonical EntryPoint and SenderCreator runtime code,
+including constructor immutables, and sets their post-construction nonces on
+Prague Anvil. Their SHA-256 digests are pinned. Both runtimes require a Sourcify
+exact match. This uses the addresses from the
+[v0.9.0 release](https://github.com/eth-infinitism/account-abstraction/releases/tag/v0.9.0).
+The account signs the 32-byte EIP-712 digest from the packed v0.9 operation
+using the same hybrid signature format as the v0.6 smoke.
+
+The first submission calls `handleOps` directly. The second uses a fresh nonce,
+requests an estimate with both signatures, finalizes gas limits and signs again.
+Alto has its own funded executor and strict tracing enabled. Success requires
+an accepted operation hash matching EntryPoint, a successful bundler receipt,
+a matching on-chain event and executor transaction, one nonce increment, the
+exact recipient balance change and gas settlement. The harness prints account
+validation gas, operation accounting, calldata size, and transaction receipt gas.
+
+Docker builds the local image from the pinned Alto v1.2.8 manifest. The
+[Dockerfile](ops/alto/Dockerfile) checks the original validator checksum and
+applies the [decoder patch](ops/alto/decoder.patch) for the EntryPoint
+`DelegateAndRevert` simulation result. Build and run require no registry push.
+The smoke also signs a transfer from an unstaked test account that reads the
+block number during validation. The same signed bytes must produce a successful
+EntryPoint event in simulation and an Alto `-32502` rejection naming `NUMBER`.
+The test checks the nonce, deposit, and balances after rejection.
+[Upstream decoder issue](https://github.com/pimlicolabs/alto/issues/810).

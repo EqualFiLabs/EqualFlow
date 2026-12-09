@@ -12,6 +12,7 @@ Future<String?> showPinSetupDialog(BuildContext context) {
       return StatefulBuilder(
         builder: (ctx, setState) {
           return AlertDialog(
+            scrollable: true,
             title: const Text('Set wallet PIN'),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -95,6 +96,7 @@ Future<String?> showPinEntryDialog(
       return StatefulBuilder(
         builder: (ctx, setState) {
           return AlertDialog(
+            scrollable: true,
             title: Text(title),
             content: Column(
               mainAxisSize: MainAxisSize.min,

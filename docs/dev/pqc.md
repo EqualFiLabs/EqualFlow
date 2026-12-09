@@ -1,3 +1,5 @@
+> Historical WOTS+ baseline. For the current signer and account, see the [mobile wallet guide](../mobile.md).
+
 # PQC
 
 ## WOTS commit parity

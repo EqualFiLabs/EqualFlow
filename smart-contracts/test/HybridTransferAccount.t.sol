@@ -5,6 +5,8 @@ import {Test} from "forge-std/Test.sol";
 import {IEntryPoint} from "../contracts/interfaces/IEntryPoint.sol";
 import {HybridTransferAccount} from "./fixtures/HybridTransferAccount.sol";
 
+import {HybridTransferAuthorization} from "../contracts/hybrid/HybridTransferAuthorization.sol";
+
 contract HybridTransferAccountTest is Test {
     HybridTransferAccount private account;
     address private ep = makeAddr("entrypoint");
@@ -16,9 +18,9 @@ contract HybridTransferAccountTest is Test {
 
     function testEntryPointOnly() public {
         IEntryPoint.UserOperation memory op;
-        vm.expectRevert(HybridTransferAccount.OnlyEntryPoint.selector);
+        vm.expectRevert(HybridTransferAuthorization.OnlyEntryPoint.selector);
         account.validateUserOp(op, bytes32(0), 0);
-        vm.expectRevert(HybridTransferAccount.OnlyEntryPoint.selector);
+        vm.expectRevert(HybridTransferAuthorization.OnlyEntryPoint.selector);
         account.transfer(payable(address(this)), 1);
     }
 

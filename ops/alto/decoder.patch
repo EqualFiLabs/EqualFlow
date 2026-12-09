@@ -1,0 +1,53 @@
+--- a/SafeValidator.js
++++ b/SafeValidator.js
+@@ -1,6 +1,6 @@
+-import { CodeHashGetterAbi, CodeHashGetterBytecode, ERC7769Errors, EntryPointV06Abi, RpcError, pimlicoSimulationsAbi } from "../../types/index.js";
++import { CodeHashGetterAbi, CodeHashGetterBytecode, ERC7769Errors, EntryPointV06Abi, EntryPointV07Abi, RpcError, pimlicoSimulationsAbi } from "../../types/index.js";
+ import { getAddressFromInitCodeOrPaymasterAndData, getAuthorizationStateOverrides, getEntryPointSimulationsAddress, getViemEntryPointVersion, jsonStringifyWithBigint, toPackedUserOp } from "../../utils/index.js";
+-import { decodeErrorResult, encodeDeployData, encodeFunctionData, zeroAddress } from "viem";
++import { decodeErrorResult, decodeFunctionResult, encodeDeployData, encodeFunctionData, zeroAddress } from "viem";
+ import { bundlerCollectorTracer } from "./BundlerCollectorTracerV07.js";
+ import { tracerResultParserV06 } from "./TracerResultParserV06.js";
+ import { tracerResultParserV07 } from "./TracerResultParserV07.js";
+@@ -267,23 +267,24 @@
+             throw new Error("Invalid response. simulateCall must revert");
+         }
+         const resultData = lastResult.data;
+-        // Decode the validation result from the revert data
+-        const { errorName, args } = decodeErrorResult({
+-            abi: pimlicoSimulationsAbi,
+-            data: resultData
+-        });
+-        if (errorName !== "ValidationResult") {
+-            let errorCode = ERC7769Errors.SimulateValidation;
+-            const errorMessage = errorName || "Unknown validation error";
+-            if (errorMessage.includes("AA24")) {
+-                errorCode = ERC7769Errors.InvalidSignature;
+-            }
+-            if (errorMessage.includes("AA31")) {
+-                errorCode = ERC7769Errors.PaymasterDepositTooLow;
+-            }
+-            throw new RpcError(errorMessage, errorCode);
+-        }
+-        const validationResult = args[0];
++        // The final traced frame is EntryPoint.delegateAndRevert, including on success.
++        const envelope = decodeErrorResult({ abi: EntryPointV07Abi, data: resultData });
++        if (envelope.errorName !== "DelegateAndRevert") {
++            throw new RpcError("Unexpected validation envelope", ERC7769Errors.SimulateValidation);
++        }
++        const [success, data] = envelope.args;
++        if (!success) {
++            const failure = decodeErrorResult({ abi: EntryPointV07Abi, data });
++            const reason = failure.errorName === "FailedOp" || failure.errorName === "FailedOpWithRevert"
++                ? failure.args[1] : failure.errorName;
++            let code = ERC7769Errors.SimulateValidation;
++            if (reason.startsWith("AA24 ")) code = ERC7769Errors.InvalidSignature;
++            if (reason.startsWith("AA31 ")) code = ERC7769Errors.PaymasterDepositTooLow;
++            throw new RpcError(reason, code);
++        }
++        const validationResult = decodeFunctionResult({
++            abi: pimlicoSimulationsAbi, functionName: "simulateValidation", data
++        });
+         const mergedValidation = this.mergeValidationDataValues(validationResult.returnInfo.accountValidationData, validationResult.returnInfo.paymasterValidationData);
+         const res = {
+             returnInfo: {
