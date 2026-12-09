@@ -37,6 +37,14 @@ Future<void> main() async {
       .chain('anvil_setBalance', [account.address, '0xde0b6b3a7640000']);
   await send(network, account, fresh);
   await send(network, account, fresh);
+  final current = await PqKeys.restore(bip39.generateMnemonic());
+  final rotation = await network.prepareRotation(account, current.publicKey);
+  await submitAndConfirm(network, rotation, fresh);
+  await send(
+      network,
+      await network.open(current.publicKey, originalAddress: account.address),
+      current);
+  stdout.writeln('ETHLABS_MOBILE_ROTATION_CONFIRMED');
   stdout.writeln('NEW_ETHLABS_WALLET_CONFIRMED');
 }
 
@@ -44,6 +52,11 @@ Future<void> send(
     EthlabsTransfer network, EthlabsAccount account, PqKeys keys) async {
   final op = await network.prepare(
       account, const String.fromEnvironment('RECIPIENT'), parseEth('0.001'));
+  await submitAndConfirm(network, op, keys);
+}
+
+Future<void> submitAndConfirm(
+    EthlabsTransfer network, Operation op, PqKeys keys) async {
   await network.submit(op, keys, (_) async {});
   for (var i = 0; i < 120; i++) {
     if (await network.receipt(op) == Settlement.confirmed) return;

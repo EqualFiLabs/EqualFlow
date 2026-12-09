@@ -81,3 +81,11 @@ Unlock the wallet to see its ETH balance and receive address. **Copy address** c
 The wallet stores the signed operation before contacting the configured bundler. **Submitted. Awaiting confirmation.** means the bundler returned the expected operation hash. **Submission unconfirmed** means the app could not establish that the bundler accepted it. Check the receipt after reconnecting. If the nonce is still available, **Resubmit same transfer** sends the saved fields and signature to the same bundler. The app checks chain status on unlock and before retrying. A successful EntryPoint event is what confirms payment.
 
 The Android smoke creates and restores an unfunded Ethlabs wallet, checks the receive controls, and sends twice on a disposable chain. It drops the second submission response after stock Rundler accepts it, recreates the wallet screen with the same secure storage, and retries. The test checks that both requests were identical, the recipient received exactly two transfers and the wallet nonce advanced twice.
+
+### Rotate the signing key on Android
+
+After the first transfer deploys the wallet, unlock it and tap **Rotate signing key**. Write down the new phrase and the existing wallet address. Enter all 12 replacement words to verify the backup. Review the maximum network fee, then confirm with your PIN. The current key signs an Ethlabs self-call to rotate the owner.
+
+The app saves the signed operation and replacement phrase together in Android secure storage before submission. The current backup stays available until confirmation. After reconnecting or unlocking, the app checks the EntryPoint receipt and the account's onchain owner. Once both match the rotation, the replacement phrase becomes the current backup. Keep the address with the new phrase for a fresh restore.
+
+The Android smoke verifies that a wrong backup cannot advance to approval. It drops the rotation response after Rundler accepts it and reopens the wallet before and after the receipt is visible. It then restores the replacement phrase and original address in fresh secure storage and sends ETH. The retired signer must fail at that same unused nonce.

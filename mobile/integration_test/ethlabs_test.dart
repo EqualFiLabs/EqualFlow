@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pqc_wallet/main.dart';
+import 'package:pqc_wallet/pq/pending_transfer.dart';
+import 'package:pqc_wallet/pq/signer.dart';
 import 'package:pqc_wallet/pq/transfer.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:pqc_wallet/services/key_value_store.dart';
@@ -228,8 +230,107 @@ void main() {
             .read('equalflow/ethlabs/v1/pending/$created'),
         isNull);
     debugPrint('ETHLABS_RETRY_CONFIRMED');
+    final priorKeys = await PqKeys.restore(initialWords);
+    final backupStore = _Store('$ns/new-restore');
+    final originalBackup =
+        await backupStore.read('equalflow/ethlabs/v1/backup');
+    Future<String> enterRotationBackup() async {
+      await tap('Rotate signing key');
+      final wordsWidget = find.byKey(const Key('backup-words'));
+      await wait(wordsWidget);
+      final words = t.widget<Text>(wordsWidget).data!;
+      await tap('I saved the words');
+      await wait(find.byKey(const Key('rotation-backup-input')));
+      return words;
+    }
+
+    final backupInput = find.byKey(const Key('rotation-backup-input'));
+    await enterRotationBackup();
+    await t.enterText(backupInput, initialWords);
+    await tap('Verify backup');
+    await wait(find.text(
+        'The replacement phrase did not match. Your current key is still active.'));
+    expect(find.text('Confirm key rotation'), findsNothing);
+    expect(await backupStore.read('equalflow/ethlabs/v1/pending/$created'),
+        isNull);
+
+    final replacementWords = await enterRotationBackup();
+    final replacement = await PqKeys.restore(replacementWords);
+    await t.enterText(backupInput, replacementWords);
+    await tap('Verify backup');
+    await wait(find.text('Confirm key rotation'));
+    wireSubmissions.clear();
+    frozenBlock = await network.chain('eth_blockNumber', []) as String;
+    dropAcknowledgement = true;
+    await tap('Confirm rotation');
+    await unlock();
+    const rotationUnknown =
+        'Rotation submission unconfirmed. Check the receipt or retry.';
+    await wait(find.text(rotationUnknown));
+    expect(wireSubmissions, hasLength(1));
+    expect(
+        await backupStore.read('equalflow/ethlabs/v1/backup') == originalBackup,
+        isTrue);
+    final journal = PendingTransfer.decode(
+        (await backupStore.read('equalflow/ethlabs/v1/pending/$created'))!);
+    expect(journal.replacementPhrase == replacementWords, isTrue);
+
+    await boot('new-restore', session: 'rotation-interrupted');
+    await tap('Unlock');
+    await unlock();
+    await wait(find.text(rotationUnknown));
+    expect(find.text('Send ETH'), findsNothing);
+    // Let the next unlock see the receipt and new owner together.
+    frozenBlock = null;
+    final end = DateTime.now().add(const Duration(seconds: 45));
+    while (await network.receipt(journal.operation) == Settlement.pending) {
+      if (DateTime.now().isAfter(end)) {
+        throw StateError('Rotation did not settle.');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    }
+    await boot('new-restore', session: 'rotation-confirmed');
+    await tap('Unlock');
+    await unlock();
+    await wait(find.text('Signing key rotated.'));
+    expect(t.widget<SelectableText>(addressWidget).data, created);
+    expect(await backupStore.read('equalflow/ethlabs/v1/pending/$created'),
+        isNull);
+    expect(
+        await backupStore.read('equalflow/ethlabs/v1/backup') != originalBackup,
+        isTrue);
+
+    await boot('after-rotation');
+    await tap('Restore wallet');
+    await pin();
+    await wait(find.byKey(const Key('phrase')));
+    await t.enterText(find.byKey(const Key('phrase')), replacementWords);
+    await tap('Restore');
+    await wait(find.byKey(const Key('restore-address')));
+    await t.enterText(find.byKey(const Key('restore-address')), created);
+    await tap('Open account');
+    await wait(addressWidget);
+    expect(t.widget<SelectableText>(addressWidget).data, created);
+    final currentAccount =
+        await network.open(replacement.publicKey, originalAddress: created);
+    final retired =
+        await network.prepare(currentAccount, recipient, parseEth('0.001'));
+    expect(BigInt.parse(retired.fields['nonce']!), BigInt.from(3));
+    await expectLater(network.submit(retired, priorKeys, (_) async {}),
+        throwsA(isA<RpcRejected>().having((e) => e.code, 'code', -32507)));
+    expect(await balance() - before, BigInt.from(2000000000000000));
+    await startSend();
+    await confirmSend();
+    expect(await balance() - before, BigInt.from(3000000000000000));
+    debugPrint('ETHLABS_MOBILE_ROTATION_CONFIRMED');
     debugPrint('NEW_ETHLABS_WALLET_CONFIRMED');
-    for (final profile in ['backup', 'restore', 'new', 'new-restore']) {
+    for (final profile in [
+      'backup',
+      'restore',
+      'new',
+      'new-restore',
+      'after-rotation'
+    ]) {
       final store = _Store('$ns/$profile');
       await store.delete('equalflow/ethlabs/v1/backup');
       await store.delete('pqcwallet/pin-sha256');
