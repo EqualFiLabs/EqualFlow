@@ -8,8 +8,6 @@ jobs:
   contracts:
     name: Smart Contracts
     runs-on: ubuntu-latest
-    env:
-      FOUNDRY_DISABLE_NIGHTLY_WARNING: "1"
     defaults:
       run:
         working-directory: smart-contracts
@@ -21,7 +19,7 @@ jobs:
       - name: Install Foundry
         uses: foundry-rs/foundry-toolchain@v1
         with:
-          version: nightly
+          version: v1.9.0
 
       - name: Show Forge version
         run: forge --version
@@ -81,7 +79,7 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          flutter-version: '3.50.2'
           cache: true
       - name: Install dependencies
         run: flutter pub get
