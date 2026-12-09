@@ -235,26 +235,29 @@ class _WalletPageState extends State<WalletPage> {
         if (address.isEmpty) address = null;
       }
     }
-    final keys = await PqKeys.restore(phrase);
-    final account = _ethlabs
-        ? await (widget.network as EthlabsTransfer)
-            .open(keys.publicKey, originalAddress: address)
+    var keys = await PqKeys.restore(phrase);
+    final network = widget.network;
+    final storedPending = address == null ? null : await _readPending(address);
+    String? rotationBlock;
+    if (storedPending != null && storedPending.isRotation) {
+      // The old phrase can fail the owner check after inclusion, even if
+      // the app has yet to write the replacement backup.
+      final replacement = await _rotationKeys(storedPending);
+      rotationBlock = await network.chain('eth_blockNumber', []) as String;
+      if (await network.receipt(storedPending.operation,
+              atBlock: rotationBlock) ==
+          Settlement.confirmed) {
+        keys = replacement;
+      }
+    }
+    final account = network is EthlabsTransfer
+        ? await network.open(keys.publicKey,
+            originalAddress: address, atBlock: rotationBlock)
         : Account.predict(keys, widget.factory,
             await rootBundle.loadString('assets/pq-account.hex'));
-    if (!_ethlabs) await widget.network.checkAccount(account);
-    if (existing == null) {
-      await widget.store.write(
-          backupKey,
-          _ethlabs
-              ? jsonEncode({'phrase': phrase, 'address': account.address})
-              : phrase);
-    }
-    final saved = await widget.store.read(_pendingKey(account));
-    final pending = saved == null ? null : PendingTransfer.decode(saved);
-    if (pending != null &&
-        pending.operation.fields['sender'] != account.address) {
-      throw StateError('Stored transfer belongs to another account.');
-    }
+    if (!_ethlabs) await network.checkAccount(account);
+    if (existing == null) await _writeBackup(phrase, account.address);
+    final pending = storedPending ?? await _readPending(account.address);
     _keys = keys;
     _account = account;
     _pending = pending;
@@ -262,8 +265,35 @@ class _WalletPageState extends State<WalletPage> {
     if (pending != null) await _checkReceipt();
   }
 
-  String _pendingKey(Account account) =>
-      'equalflow/${_ethlabs ? 'ethlabs' : 'pq'}/v1/pending/${account.address}';
+  Future<void> _writeBackup(String phrase, String address) =>
+      widget.store.write(
+          backupKey,
+          _ethlabs
+              ? jsonEncode({'phrase': phrase, 'address': address})
+              : phrase);
+
+  String _pendingKey(String address) =>
+      'equalflow/${_ethlabs ? 'ethlabs' : 'pq'}/v1/pending/$address';
+
+  Future<PendingTransfer?> _readPending(String address) async {
+    final saved = await widget.store.read(_pendingKey(address));
+    if (saved == null) return null;
+    final pending = PendingTransfer.decode(saved);
+    if (pending.operation.fields['sender'] != address) {
+      throw StateError('Stored operation belongs to another account.');
+    }
+    return pending;
+  }
+
+  Future<PqKeys> _rotationKeys(PendingTransfer pending) async {
+    final keys = await PqKeys.restore(pending.replacementPhrase!);
+    if (!(widget.network as EthlabsTransfer)
+        .matchesRotation(pending.operation, keys.publicKey)) {
+      throw StateError(
+          'Replacement backup does not match the signed rotation.');
+    }
+    return keys;
+  }
 
   Future<void> _refreshBalance() async {
     try {
@@ -275,25 +305,41 @@ class _WalletPageState extends State<WalletPage> {
   }
 
   Future<void> _savePending(PendingTransfer pending) async {
-    await widget.store.write(_pendingKey(_account!), pending.encode());
+    await widget.store.write(_pendingKey(_account!.address), pending.encode());
     _pending = pending;
   }
 
   Future<void> _checkReceipt() async {
+    final pending = _pending!;
     final Settlement result;
     try {
-      result = await widget.network.receipt(_pending!.operation);
+      result = await widget.network.receipt(pending.operation);
     } catch (_) {
       _status = 'Could not check confirmation. Try again when connected.';
       return;
     }
     if (result == Settlement.pending) return;
-    await widget.store.delete(_pendingKey(_account!));
+    if (pending.isRotation) {
+      if (result == Settlement.confirmed) {
+        final replacement = await _rotationKeys(pending);
+        final next = await (widget.network as EthlabsTransfer)
+            .open(replacement.publicKey, originalAddress: _account!.address);
+        // Reopening after the backup write and before journal deletion is safe.
+        await _writeBackup(pending.replacementPhrase!, next.address);
+        _account = next;
+        _keys = replacement;
+      } else {
+        await widget.network.checkAccount(_account!);
+      }
+    }
+    await widget.store.delete(_pendingKey(_account!.address));
     _pending = null;
     _status = switch (result) {
-      Settlement.confirmed => 'Transfer confirmed.',
-      Settlement.reverted =>
-        'Transfer failed onchain. A network fee may have been charged.',
+      Settlement.confirmed =>
+        pending.isRotation ? 'Signing key rotated.' : 'Transfer confirmed.',
+      Settlement.reverted => pending.isRotation
+          ? 'Rotation failed onchain. Your current key is still active.'
+          : 'Transfer failed onchain. A network fee may have been charged.',
       Settlement.superseded => 'Another operation used this nonce.',
       Settlement.pending => throw StateError('Transfer still pending.'),
     };
@@ -308,15 +354,14 @@ class _WalletPageState extends State<WalletPage> {
     if (pending == null || _status.isNotEmpty) return;
     try {
       await widget.network.broadcast(pending.operation);
-      await _savePending(
-          PendingTransfer(pending.operation, acknowledged: true));
+      await _savePending(pending.acknowledge());
     } catch (_) {
       // A retry may race an earlier inclusion or receive an already-known
       // response. Preserve the signed operation until the chain resolves it.
       await _checkReceipt();
       if (_pending != null && _status.isEmpty) {
         _status =
-            'Retry was not acknowledged. Check confirmation before sending again.';
+            'Retry was not acknowledged. Check confirmation before retrying again.';
       }
       return;
     }
@@ -344,7 +389,7 @@ class _WalletPageState extends State<WalletPage> {
   }
 
   Future<void> _send() async {
-    final account = _account!, keys = _keys!;
+    final account = _account!;
     final recipient = _recipient.text.trim(), amount = _amount.text.trim();
     final op =
         await widget.network.prepare(account, recipient, parseEth(amount));
@@ -368,14 +413,93 @@ class _WalletPageState extends State<WalletPage> {
               ],
             ));
     if (approved != true || !mounted || !await _authenticate()) return;
+    await _submitOperation(op);
+  }
+
+  Future<void> _rotate() async {
+    final account = _account! as EthlabsAccount;
+    final network = widget.network as EthlabsTransfer;
+    if (await network.chain('eth_getCode', [account.address, 'latest']) ==
+        '0x') {
+      _status =
+          'Send a transfer to deploy this wallet before rotating its key.';
+      return;
+    }
+    if (!mounted) return;
+    final words = await _phraseDialog(bip39.generateMnemonic());
+    if (words == null || !mounted) return;
+    String entered = '';
+    final verified = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+              title: const Text('Verify replacement backup'),
+              scrollable: true,
+              content: Column(mainAxisSize: MainAxisSize.min, children: [
+                const Text(
+                    'Keep this wallet address with the replacement phrase. Enter the 12 words you saved.'),
+                SelectableText(account.address),
+                TextField(
+                    key: const Key('rotation-backup-input'),
+                    obscureText: true,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
+                    onChanged: (value) => entered = value,
+                    decoration:
+                        const InputDecoration(labelText: 'Replacement phrase')),
+              ]),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Cancel')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Verify backup')),
+              ],
+            ));
+    if (verified != true || !mounted) return;
+    if (entered.trim().split(RegExp(r'\s+')).join(' ') != words) {
+      _status =
+          'The replacement phrase did not match. Your current key is still active.';
+      return;
+    }
+    final replacement = await PqKeys.restore(words);
+    final op = await network.prepareRotation(account, replacement.publicKey);
+    if (!mounted) return;
+    final approved = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+              title: const Text('Confirm key rotation'),
+              scrollable: true,
+              content: Text(
+                  'Your wallet address stays the same. The current key stops authorizing transactions after confirmation.\n\n'
+                  'Maximum network fee: ${formatEth(op.maximumFee)} ETH'),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('Cancel')),
+                FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Confirm rotation')),
+              ],
+            ));
+    if (approved != true || !mounted || !await _authenticate()) return;
+    await _submitOperation(op, replacementPhrase: words);
+  }
+
+  Future<void> _submitOperation(Operation op,
+      {String? replacementPhrase}) async {
     try {
-      await widget.network
-          .submit(op, keys, (signed) => _savePending(PendingTransfer(signed)));
+      await widget.network.submit(
+          op,
+          _keys!,
+          (signed) => _savePending(
+              PendingTransfer(signed, replacementPhrase: replacementPhrase)));
     } on RpcRejected catch (e) {
       if ([-32500, -32502, -32507, -32602].contains(e.code)) {
-        await widget.store.delete(_pendingKey(account));
+        await widget.store.delete(_pendingKey(_account!.address));
         _pending = null;
-        _status = 'Bundler declined the transfer (code ${e.code}).';
+        _status = 'Bundler declined the operation (code ${e.code}).';
         return;
       }
       if (_pending == null) rethrow;
@@ -384,8 +508,7 @@ class _WalletPageState extends State<WalletPage> {
       if (_pending == null) rethrow;
       return;
     }
-    await _savePending(
-        PendingTransfer(_pending!.operation, acknowledged: true));
+    await _savePending(_pending!.acknowledge());
     await _checkReceipt();
   }
 
@@ -474,11 +597,19 @@ class _WalletPageState extends State<WalletPage> {
                         FilledButton(
                             onPressed: _busy ? null : () => _run(_send),
                             child: const Text('Send ETH')),
+                        if (_ethlabs)
+                          TextButton(
+                              onPressed: _busy ? null : () => _run(_rotate),
+                              child: const Text('Rotate signing key')),
                       ] else ...[
                         Text(
-                            pending.acknowledged
-                                ? 'Submitted. Awaiting confirmation.'
-                                : 'Submission unconfirmed. Check the receipt or retry.',
+                            pending.isRotation
+                                ? (pending.acknowledged
+                                    ? 'Rotation submitted. Awaiting confirmation.'
+                                    : 'Rotation submission unconfirmed. Check the receipt or retry.')
+                                : (pending.acknowledged
+                                    ? 'Submitted. Awaiting confirmation.'
+                                    : 'Submission unconfirmed. Check the receipt or retry.'),
                             key: const Key('transfer-state')),
                         SelectableText(pending.operation.digest),
                         OutlinedButton(
@@ -486,7 +617,9 @@ class _WalletPageState extends State<WalletPage> {
                             child: const Text('Check receipt')),
                         TextButton(
                             onPressed: _busy ? null : () => _run(_resubmit),
-                            child: const Text('Resubmit same transfer')),
+                            child: Text(pending.isRotation
+                                ? 'Resubmit same rotation'
+                                : 'Resubmit same transfer')),
                       ],
                       TextButton(
                           onPressed: _busy

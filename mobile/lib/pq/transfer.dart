@@ -203,6 +203,11 @@ class Transfer {
         BigInt.parse(_addr(recipient), radix: 16) == BigInt.zero) {
       throw const FormatException('Invalid transfer.');
     }
+    return _prepareOperation(account, _transferData(recipient, amount));
+  }
+
+  Future<Operation> _prepareOperation(Account account, String callData,
+      {bool requireDeployed = false}) async {
     final block = await chain('eth_blockNumber', []) as String;
     await checkAccount(account, atBlock: block);
     if (BigInt.parse(await bundler('eth_chainId', [])) !=
@@ -216,6 +221,10 @@ class Transfer {
     final nonce = await _nonce(account.address, block);
     final undeployed =
         await chain('eth_getCode', [account.address, block]) == '0x';
+    if (requireDeployed && undeployed) {
+      throw const GasQuoteException(
+          'Send a transfer to deploy this wallet before rotating its key.');
+    }
     final fields = <String, String>{
       'sender': account.address,
       'nonce': _qty(nonce),
@@ -223,7 +232,7 @@ class Transfer {
         'factory': account.factory,
         'factoryData': account.factoryData
       },
-      'callData': _transferData(recipient, amount),
+      'callData': callData,
       ...await _fees(),
     };
     return estimateTransferGas(bundler, fields,
@@ -263,7 +272,7 @@ class Transfer {
         block
       ]));
 
-  Future<Settlement> receipt(Operation op) async {
+  Future<Settlement> receipt(Operation op, {String? atBlock}) async {
     final hash = op.digest, sender = op.fields['sender']!;
     final nonce = BigInt.parse(op.fields['nonce']!);
     final topics = [
@@ -274,7 +283,7 @@ class Transfer {
     ];
     // Anchor the nonce and log search to the same block. This also works after
     // Alto restarts or another restored device consumes the pending nonce.
-    final block = await chain('eth_blockNumber', []) as String;
+    final block = atBlock ?? await chain('eth_blockNumber', []) as String;
     if (await _nonce(sender, block) <= nonce) return Settlement.pending;
     final logs = await chain('eth_getLogs', [
       {

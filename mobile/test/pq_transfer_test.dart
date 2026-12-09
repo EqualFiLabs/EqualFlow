@@ -41,6 +41,15 @@ void main() {
     expect(old.acknowledged, isFalse);
   });
 
+  test('rotation journal preserves the proposed backup when acknowledged', () {
+    final signed = Operation({...op.fields, 'signature': '0x01'});
+    final pending = PendingTransfer(signed, replacementPhrase: 'test backup');
+    final reopened = PendingTransfer.decode(pending.acknowledge().encode());
+    expect(reopened.operation.fields, signed.fields);
+    expect(reopened.isRotation, isTrue);
+    expect(reopened.replacementPhrase, pending.replacementPhrase);
+    expect(reopened.acknowledged, isTrue);
+  });
   test('ETH formatting preserves exact wei without trailing zeros', () {
     expect(formatEth(BigInt.zero), '0');
     expect(formatEth(BigInt.one), '0.000000000000000001');

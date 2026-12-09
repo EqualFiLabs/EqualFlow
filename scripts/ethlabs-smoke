@@ -47,16 +47,18 @@ def mobile(device, defines, on_key):
         key = None
         created = False
         retried = not device
+        rotated = False
         try:
             for line in process.stdout:
                 print(line.rstrip(), flush=True)
                 created |= "NEW_ETHLABS_WALLET_CONFIRMED" in line
                 retried |= "ETHLABS_RETRY_CONFIRMED" in line
+                rotated |= "ETHLABS_MOBILE_ROTATION_CONFIRMED" in line
                 match = re.search(r"ROTATION_PUBLIC_KEY=(0x[0-9a-f]{64})\b", line)
                 if match and not key:
                     key = match[1]
                     on_key(key)
-            check(process.wait() == 0 and key and created and retried, "mobile backup, restore or send failed")
+            check(process.wait() == 0 and key and created and retried and rotated, "mobile backup, restore or send failed")
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -91,7 +93,7 @@ def smoke(directory, ident, rpc, bundler, executor, cli, factory, device):
     new_key = mobile(device, {"CHAIN_PORT": chain_port, "BUNDLER_PORT": bundler_port,
                      "WALLET_ADDRESS": sender, "RECIPIENT": recipient}, rotate)
     final = v09.snapshot(rpc, sender, recipient)
-    check(final[0] == 3 and final[2] - sent[2] == 3 * v09.AMOUNT and view(rpc, sender, "owner()") == new_key
+    check(final[0] == 3 and final[2] - sent[2] == 4 * v09.AMOUNT and view(rpc, sender, "owner()") == new_key
           and int(view(rpc, sender, "recoveryKey()"), 16) == 0, "rotated mobile transfer did not settle")
     # Cross-check all three successful operations at this exact sender against
     # the mined EntryPoint events and the actual stock bundler executor.
