@@ -37,6 +37,16 @@ BigInt parseEth(String amount) {
   return result;
 }
 
+String formatEth(BigInt wei) {
+  final units = BigInt.from(10).pow(18);
+  final whole = wei ~/ units;
+  final fraction = (wei % units)
+      .toString()
+      .padLeft(18, '0')
+      .replaceFirst(RegExp(r'0+$'), '');
+  return fraction.isEmpty ? '$whole' : '$whole.$fraction';
+}
+
 class Account {
   final String address;
   final String factory;

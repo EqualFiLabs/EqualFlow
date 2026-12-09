@@ -132,8 +132,8 @@ void main() {
             of: find.byType(AlertDialog), matching: find.byType(TextField)),
         '735192');
     await tap('Unlock');
-    await waitFor(find
-        .text('Wallet action incomplete. Check the local network and signer.'));
+    await waitFor(
+        find.text('Submission unconfirmed. Check the receipt or retry.'));
     await tap('Lock');
     await tap('Unlock');
     await waitFor(find.text('Enter wallet PIN'));
@@ -144,14 +144,10 @@ void main() {
     await tap('Unlock');
     await waitFor(find.byKey(const Key('receive-address')));
     expect(address(), original);
-    await tap('Check receipt');
     for (var i = 0; i < 240; i++) {
       await tester.pump(const Duration(milliseconds: 250));
       if (find.text('Transfer confirmed.').evaluate().isNotEmpty) break;
-      if (find
-          .text('Awaiting inclusion. Check the receipt before sending again.')
-          .evaluate()
-          .isNotEmpty) {
+      if (find.text('Check receipt').evaluate().isNotEmpty) {
         await tap('Check receipt');
       }
     }

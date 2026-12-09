@@ -73,3 +73,11 @@ The profile uses the unmodified Ethlabs `SimpleSphincsAccount`, factory, proxy a
 The shipped [Ethlabs release manifest](../mobile/assets/ethlabs-release.json) records the upstream commit, network, factory and proof verifier addresses and runtime Keccak-256 hashes. It also records the implementation and proxy hashes. The app checks the factory, implementation and verifier before accepting a new address. For a deployed account, it checks the proxy, active implementation, verifier and owner against the pinned profile.
 
 Each release tag retains the manifest bundled with that release. If the deployment or build changes, update the manifest with the exact address and runtime hash pairs and run the smoke against that build. The current record is for the deterministic **local Prague chain, chain ID 31337**. Its addresses identify the disposable fixtures installed by the test harness.
+
+### Receiving and checking a transfer
+
+Unlock the wallet to see its ETH balance and receive address. **Copy address** copies the public address. **Show receive QR** displays an Ethereum payment URI with the local chain ID. After funding the wallet, tap **Refresh balance**. Before the first send, the approval dialog explains that the maximum network fee includes account creation.
+
+The wallet stores the signed operation before contacting the configured bundler. **Submitted. Awaiting confirmation.** means the bundler returned the expected operation hash. **Submission unconfirmed** means the app could not establish that the bundler accepted it. Check the receipt after reconnecting. If the nonce is still available, **Resubmit same transfer** sends the saved fields and signature to the same bundler. The app checks chain status on unlock and before retrying. A successful EntryPoint event is what confirms payment.
+
+The Android smoke creates and restores an unfunded Ethlabs wallet, checks the receive controls, and sends twice on a disposable chain. It drops the second submission response after stock Rundler accepts it, recreates the wallet screen with the same secure storage, and retries. The test checks that both requests were identical, the recipient received exactly two transfers and the wallet nonce advanced twice.

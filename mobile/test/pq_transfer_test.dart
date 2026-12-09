@@ -1,3 +1,4 @@
+import 'package:pqc_wallet/pq/pending_transfer.dart';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:convert';
@@ -26,6 +27,24 @@ void main() {
     'callGasLimit': '0x1',
     'maxFeePerGas': '0x1',
     'maxPriorityFeePerGas': '0x1',
+  });
+  test('pending transfers retain the exact signed fields and submission state',
+      () {
+    final signed = Operation({...op.fields, 'signature': '0x01'});
+    final sent = PendingTransfer.decode(
+        PendingTransfer(signed, acknowledged: true).encode());
+    expect(sent.operation.fields, signed.fields);
+    expect(sent.operation.digest, signed.digest);
+    expect(sent.acknowledged, isTrue);
+    final old = PendingTransfer.decode(jsonEncode(signed.fields));
+    expect(old.operation.fields, signed.fields);
+    expect(old.acknowledged, isFalse);
+  });
+
+  test('ETH formatting preserves exact wei without trailing zeros', () {
+    expect(formatEth(BigInt.zero), '0');
+    expect(formatEth(BigInt.one), '0.000000000000000001');
+    expect(formatEth(parseEth('10.005')), '10.005');
   });
   final partial = {
     'sender': op.fields['sender']!,
