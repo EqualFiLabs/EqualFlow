@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:convert';
 import 'package:pqc_wallet/pq/signer.dart';
@@ -38,8 +39,10 @@ void main() {
     'preVerificationGas': '0x100',
     'callGasLimit': '0x200',
   };
-  test('Ethlabs restore checks the deployed proxy before accepting an owner',
+  test('Ethlabs new wallet fails closed when the factory bytecode differs',
       () async {
+    final release =
+        EthlabsRelease(File(ethlabsReleaseAsset).readAsStringSync());
     final net = EthlabsTransfer(
         (method, args) async => switch (method) {
               'eth_chainId' => '0x7a69',
@@ -47,11 +50,10 @@ void main() {
               'eth_getCode' => '0x',
               _ => fail(method)
             },
-        (method, args) async => fail(method));
-    final account = EthlabsAccount(partial['sender']!, '0x${'01' * 32}');
-    expect(account.address, partial['sender']);
+        (method, args) async => fail(method),
+        release);
     await expectLater(
-        net.checkAccount(account), throwsA(isA<GasQuoteException>()));
+        net.open('0x${'01' * 32}'), throwsA(isA<GasQuoteException>()));
   });
   test('Ethlabs gas estimate includes the type byte and full proof', () async {
     await estimateTransferGas((method, args) async {

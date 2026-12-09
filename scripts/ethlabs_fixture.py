@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 import os
 
-from ethlabs_wallet import v09, view
+from ethlabs_wallet import RELEASE, check_release_contract, v09, view
 from pq_common import ROOT, check, install_fixture, output
 
 PROJECT = ROOT / "integrations/ethlabs"
@@ -12,7 +12,7 @@ SOURCES = PROJECT / "pqai"
 
 
 def install(rpc):
-    check(output(["git", "rev-parse", "HEAD"], cwd=SOURCES) == "d4d93bcfccb1dc2e85bbdd462ac960af2152e344",
+    check(output(["git", "rev-parse", "HEAD"], cwd=SOURCES) == RELEASE["upstreamCommit"],
           "initialize the pinned Ethlabs submodule")
     subprocess.run(["git", "submodule", "update", "--init", "--depth", "1", "lib/account-abstraction",
                     "lib/openzeppelin-contracts"], cwd=SOURCES, check=True)
@@ -67,4 +67,8 @@ def install(rpc):
     check(rpc("eth_getCode", impl, "latest").endswith(artifact("SimpleSphincsAccount", "SimpleSphincsAccount")[1]),
           "implementation runtime mismatch")
     artifact("ERC1967Proxy", "ERC1967Proxy")
+    check_release_contract(rpc, factory, RELEASE["factory"])
+    check_release_contract(rpc, proof, RELEASE["proofVerifier"])
+    check(output(["cast", "keccak", rpc("eth_getCode", impl, "latest")]) == RELEASE["implementationRuntimeKeccak"],
+          "implementation does not match EqualFlow release manifest")
     return factory

@@ -1,0 +1,16 @@
+{
+  "profile": "ethlabs-prague-v1",
+  "chainId": 31337,
+  "entryPoint": "0x433709009b8330fda32311df1c2afa402ed8d009",
+  "upstreamCommit": "d4d93bcfccb1dc2e85bbdd462ac960af2152e344",
+  "factory": {
+    "address": "0x8464135c8f25da09e49bc8782676a84730c318bc",
+    "runtimeKeccak": "0xd8fd58c292936d6d42e5a494462746bb169acd6e8882bb038f765bf284e3405e"
+  },
+  "proofVerifier": {
+    "address": "0xbded0d2bf404bdcba897a74e6657f1f12e5c6fb6",
+    "runtimeKeccak": "0x6a913a616e39866f56a6ee39617c931300be99ad962c920bc32e7b1e130d6b82"
+  },
+  "implementationRuntimeKeccak": "0xaec518ffd152d0f4ea029eaebea1c19352ac3ca57b025a4ce26051c71702e32b",
+  "proxyRuntimeKeccak": "0x51bac4602e0de517ef08eafd1a7794220795a399efccbe313b2aaefc5591a108"
+}
