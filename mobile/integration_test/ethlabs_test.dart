@@ -12,14 +12,18 @@ import 'package:pqc_wallet/services/secure_storage.dart';
 
 class _Store implements KeyValueStore {
   final String prefix;
-  _Store(this.prefix);
+  final void Function(String)? beforeDelete;
+  _Store(this.prefix, {this.beforeDelete});
   @override
   Future<String?> read(String k) => SecureStorage.instance.read('$prefix/$k');
   @override
   Future<void> write(String k, String? v) =>
       SecureStorage.instance.write('$prefix/$k', v);
   @override
-  Future<void> delete(String k) => SecureStorage.instance.delete('$prefix/$k');
+  Future<void> delete(String k) async {
+    beforeDelete?.call(k);
+    await SecureStorage.instance.delete('$prefix/$k');
+  }
 }
 
 void main() {
@@ -55,11 +59,12 @@ void main() {
       }
     }, network.release);
     final ns = 'ethlabs-test/${DateTime.now().microsecondsSinceEpoch}';
-    Future<void> boot(String profile, {String? session}) async {
+    Future<void> boot(String profile,
+        {String? session, void Function(String)? beforeDelete}) async {
       await t.pumpWidget(MaterialApp(
           home: WalletPage(
               key: ValueKey(session ?? profile),
-              store: _Store('$ns/$profile'),
+              store: _Store('$ns/$profile', beforeDelete: beforeDelete),
               network: walletNetwork,
               factory: '')));
       await t.pumpAndSettle();
@@ -289,6 +294,23 @@ void main() {
       }
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
+    // Interrupt journal cleanup after the new backup has been written.
+    await boot('new-restore', session: 'rotation-cleanup', beforeDelete: (key) {
+      if (key == 'equalflow/ethlabs/v1/pending/$created') {
+        throw StateError(
+            'Simulated interruption before deleting the rotation journal.');
+      }
+    });
+    await tap('Unlock');
+    await unlock();
+    await wait(find
+        .text('Wallet action incomplete. Check the local network and signer.'));
+    expect(
+        await backupStore.read('equalflow/ethlabs/v1/backup') != originalBackup,
+        isTrue);
+    expect(await backupStore.read('equalflow/ethlabs/v1/pending/$created'),
+        isNotNull);
+
     await boot('new-restore', session: 'rotation-confirmed');
     await tap('Unlock');
     await unlock();
