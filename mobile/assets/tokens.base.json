@@ -9,8 +9,8 @@
       "name": "USD Coin",
       "decimals": 6,
       "addresses": {
-        "8453": "0x833589FCD6EDB6E08f4f06f8f219cA9a4ba62F14",
-        "84532": "0x5Fd55A1d8DDD313dFa9e5cEdc7A9389C9D75C3b0"
+        "8453": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "84532": "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
       },
       "features": {
         "erc2612": false,
