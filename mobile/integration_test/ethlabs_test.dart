@@ -322,6 +322,42 @@ void main() {
         await backupStore.read('equalflow/ethlabs/v1/backup') != originalBackup,
         isTrue);
 
+    // Simulate a device that kept its old backup while the owner rotated.
+    final staleStore = _Store('$ns/stale');
+    await staleStore.write('equalflow/ethlabs/v1/backup', originalBackup);
+    await staleStore.write('pqcwallet/pin-sha256',
+        await backupStore.read('pqcwallet/pin-sha256'));
+    await boot('stale');
+    await tap('Restore wallet');
+    await unlock();
+    await wait(find.byKey(const Key('phrase')));
+    await t.enterText(find.byKey(const Key('phrase')), initialWords);
+    await tap('Restore');
+    await wait(find.byKey(const Key('restore-address')));
+    await t.enterText(find.byKey(const Key('restore-address')), created);
+    await tap('Open account');
+    await wait(find.text(
+        'Check the active owner phrase and that ECDSA recovery is disabled.'));
+    expect(await staleStore.read('equalflow/ethlabs/v1/backup'), originalBackup);
+
+    await tap('Restore wallet');
+    await unlock();
+    await wait(find.byKey(const Key('phrase')));
+    await t.enterText(find.byKey(const Key('phrase')), replacementWords);
+    await tap('Restore');
+    await wait(find.byKey(const Key('restore-address')));
+    await t.enterText(find.byKey(const Key('restore-address')), created);
+    await tap('Open account');
+    await wait(find.text('Wallet restored.'));
+    expect(t.widget<SelectableText>(addressWidget).data, created);
+    expect(await staleStore.read('equalflow/ethlabs/v1/backup'),
+        isNot(originalBackup));
+    await boot('stale', session: 'restored-in-place');
+    await tap('Unlock');
+    await unlock();
+    await wait(addressWidget);
+    expect(t.widget<SelectableText>(addressWidget).data, created);
+
     await boot('after-rotation');
     await tap('Restore wallet');
     await pin();
@@ -351,6 +387,7 @@ void main() {
       'restore',
       'new',
       'new-restore',
+      'stale',
       'after-rotation'
     ]) {
       final store = _Store('$ns/$profile');

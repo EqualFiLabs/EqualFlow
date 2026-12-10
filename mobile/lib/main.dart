@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import 'pq/pending_transfer.dart';
+import 'pq/restore_existing.dart';
 
 import 'pq/signer.dart';
 import 'pq/transfer.dart';
@@ -60,7 +61,7 @@ class _WalletPageState extends State<WalletPage> {
   String get backupKey => _ethlabs ? _ethlabsBackup : _originalBackup;
   final _recipient = TextEditingController(), _amount = TextEditingController();
   Account? _account;
-  PqKeys? _keys;
+  PqSigner? _keys;
   PendingTransfer? _pending;
   BigInt? _balance;
   String _status = '';
@@ -194,6 +195,8 @@ class _WalletPageState extends State<WalletPage> {
     if (!mounted) return;
     final backup =
         _ethlabs && existing != null ? jsonDecode(existing) as Map : null;
+    final replacing =
+        _ethlabs && action == 'Restore wallet' && existing != null;
     String? phrase = backup == null ? existing : backup['phrase'] as String;
     String? address = backup?['address'] as String?;
     if (action == 'Unlock') {
@@ -202,8 +205,12 @@ class _WalletPageState extends State<WalletPage> {
         return;
       }
     } else {
-      if (existing != null) {
+      if (existing != null && !replacing) {
         _status = 'This device already has a wallet. Choose Unlock.';
+        return;
+      }
+      if (replacing && await _readPending(address!) != null) {
+        _status = 'Resolve the pending operation before replacing this backup.';
         return;
       }
       phrase = await _phraseDialog(
@@ -218,11 +225,12 @@ class _WalletPageState extends State<WalletPage> {
                     content: TextField(
                         key: const Key('restore-address'),
                         onChanged: (v) => entered = v.trim(),
-                        decoration: const InputDecoration(
+                        decoration: InputDecoration(
                             labelText:
                                 'Original address (required after rotation)',
-                            helperText:
-                                'Leave blank to derive the initial address.')),
+                            helperText: replacing
+                                ? 'Enter the address already saved on this device.'
+                                : 'Leave blank to derive the initial address.')),
                     actions: [
                       TextButton(
                           onPressed: () => Navigator.pop(ctx),
@@ -234,6 +242,25 @@ class _WalletPageState extends State<WalletPage> {
         if (address == null) return;
         if (address.isEmpty) address = null;
       }
+    }
+    if (replacing) {
+      final restored = await restoreExistingEthlabsWallet(
+        store: widget.store,
+        backupKey: backupKey,
+        pendingKey: _pendingKey(backup!['address'] as String),
+        phrase: phrase,
+        address: address ?? '',
+        deriveKeys: PqKeys.restore,
+        openAccount: (owner, originalAddress) =>
+            (widget.network as EthlabsTransfer)
+                .open(owner, originalAddress: originalAddress),
+      );
+      _keys = restored.keys;
+      _account = restored.account;
+      _pending = null;
+      await _refreshBalance();
+      _status = 'Wallet restored.';
+      return;
     }
     var keys = await PqKeys.restore(phrase);
     final network = widget.network;
