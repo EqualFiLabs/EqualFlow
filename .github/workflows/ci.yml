@@ -109,6 +109,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Verify durable Android storage
+        working-directory: mobile
+        run: |
+          flutter pub get
+          cd android
+          ./gradlew :flutter_secure_storage:testDebugUnitTest --no-daemon
       - uses: foundry-rs/foundry-toolchain@v1
         with:
           version: v1.9.0
