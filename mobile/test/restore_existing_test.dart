@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pqc_wallet/pq/restore_existing.dart';
+import 'package:pqc_wallet/pq/pending_transfer.dart';
 import 'package:pqc_wallet/pq/signer.dart';
 import 'package:pqc_wallet/pq/transfer.dart';
 
@@ -15,6 +17,24 @@ class _Keys implements PqSigner {
 
   @override
   Future<String> sign(Uint8List digest) async => '0x';
+}
+
+class _WriteControlledStore extends MemoryStore {
+  _WriteControlledStore(super.initial);
+
+  Completer<void>? backupCommit;
+  final backupWriteStarted = Completer<void>();
+  bool failBackup = false;
+
+  @override
+  Future<void> write(String key, String? value) async {
+    if (key == 'equalflow/ethlabs/v1/backup') {
+      if (failBackup) throw StateError('Storage commit failed');
+      if (!backupWriteStarted.isCompleted) backupWriteStarted.complete();
+      await backupCommit?.future;
+    }
+    await super.write(key, value);
+  }
 }
 
 void main() {
@@ -122,5 +142,104 @@ void main() {
       throwsStateError,
     );
     expect(jsonDecode((await store.read(backupKey))!)['phrase'], oldPhrase);
+  });
+
+  test('restore reports success only after the backup write completes',
+      () async {
+    final store = _WriteControlledStore({
+      backupKey: jsonEncode({'phrase': oldPhrase, 'address': address}),
+    });
+    store.backupCommit = Completer<void>();
+    var completed = false;
+    final restoring = replace(store).then((_) => completed = true);
+    await store.backupWriteStarted.future;
+    expect(completed, isFalse);
+    expect(jsonDecode((await store.read(backupKey))!)['phrase'], oldPhrase);
+    store.backupCommit!.complete();
+    await restoring;
+    expect(completed, isTrue);
+    expect(jsonDecode((await store.read(backupKey))!)['phrase'], newPhrase);
+  });
+
+  test('storage failure leaves the retired backup intact', () async {
+    final store = _WriteControlledStore({
+      backupKey: jsonEncode({'phrase': oldPhrase, 'address': address}),
+    })
+      ..failBackup = true;
+    await expectLater(replace(store), throwsStateError);
+    expect(jsonDecode((await store.read(backupKey))!)['phrase'], oldPhrase);
+  });
+
+  final operation = Operation({'sender': address, 'nonce': '0x0'});
+
+  for (final result in [
+    Settlement.confirmed,
+    Settlement.reverted,
+    Settlement.superseded,
+  ]) {
+    test('settled $result journal clears without opening retired owner',
+        () async {
+      final store = savedWallet();
+      await store.write(pendingKey, PendingTransfer(operation).encode());
+      expect(
+          await reconcilePendingForRestore(
+            store: store,
+            pendingKey: pendingKey,
+            address: address,
+            receipt: (seen) async {
+              expect(seen.fields, operation.fields);
+              return result;
+            },
+          ),
+          isTrue);
+      expect(await store.read(pendingKey), isNull);
+      expect(await store.read(backupKey), isNotNull);
+    });
+  }
+
+  test('unresolved operation still blocks backup replacement', () async {
+    final store = savedWallet();
+    final journal = PendingTransfer(operation).encode();
+    await store.write(pendingKey, journal);
+    expect(
+        await reconcilePendingForRestore(
+          store: store,
+          pendingKey: pendingKey,
+          address: address,
+          receipt: (_) async => Settlement.pending,
+        ),
+        isFalse);
+    expect(await store.read(pendingKey), journal);
+  });
+
+  test('confirmed local rotation retains its replacement journal', () async {
+    final store = savedWallet();
+    final journal =
+        PendingTransfer(operation, replacementPhrase: newPhrase).encode();
+    await store.write(pendingKey, journal);
+    expect(
+        await reconcilePendingForRestore(
+          store: store,
+          pendingKey: pendingKey,
+          address: address,
+          receipt: (_) async => Settlement.confirmed,
+        ),
+        isFalse);
+    expect(await store.read(pendingKey), journal);
+  });
+
+  test('failed chain check leaves operation journal intact', () async {
+    final store = savedWallet();
+    final journal = PendingTransfer(operation).encode();
+    await store.write(pendingKey, journal);
+    await expectLater(
+        reconcilePendingForRestore(
+          store: store,
+          pendingKey: pendingKey,
+          address: address,
+          receipt: (_) async => throw StateError('network unavailable'),
+        ),
+        throwsStateError);
+    expect(await store.read(pendingKey), journal);
   });
 }

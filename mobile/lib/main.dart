@@ -199,6 +199,18 @@ class _WalletPageState extends State<WalletPage> {
         _ethlabs && action == 'Restore wallet' && existing != null;
     String? phrase = backup == null ? existing : backup['phrase'] as String;
     String? address = backup?['address'] as String?;
+    if (_ethlabs && existing != null && address != null) {
+      final clear = await reconcilePendingForRestore(
+        store: widget.store,
+        pendingKey: _pendingKey(address),
+        address: address,
+        receipt: (operation) => widget.network.receipt(operation),
+      );
+      if (replacing && !clear) {
+        _status = 'Resolve the pending operation before replacing this backup.';
+        return;
+      }
+    }
     if (action == 'Unlock') {
       if (phrase == null) {
         _status = 'Create or restore a wallet first.';
@@ -207,10 +219,6 @@ class _WalletPageState extends State<WalletPage> {
     } else {
       if (existing != null && !replacing) {
         _status = 'This device already has a wallet. Choose Unlock.';
-        return;
-      }
-      if (replacing && await _readPending(address!) != null) {
-        _status = 'Resolve the pending operation before replacing this backup.';
         return;
       }
       phrase = await _phraseDialog(

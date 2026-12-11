@@ -1,8 +1,36 @@
 import 'dart:convert';
 
 import '../services/key_value_store.dart';
+import 'pending_transfer.dart';
 import 'signer.dart';
 import 'transfer.dart';
+
+/// Clears an operation only when the chain proves it has settled. A confirmed
+/// local rotation must instead finish installing its journaled backup on Unlock.
+Future<bool> reconcilePendingForRestore({
+  required KeyValueStore store,
+  required String pendingKey,
+  required String address,
+  required Future<Settlement> Function(Operation) receipt,
+}) async {
+  final saved = await store.read(pendingKey);
+  if (saved == null) return true;
+  final pending = PendingTransfer.decode(saved);
+  if (pending.operation.fields['sender']?.toLowerCase() !=
+      address.toLowerCase()) {
+    throw StateError('Stored operation belongs to another account.');
+  }
+  final settlement = await receipt(pending.operation);
+  if (settlement == Settlement.pending ||
+      (pending.isRotation && settlement == Settlement.confirmed)) {
+    return false;
+  }
+  if (await store.read(pendingKey) != saved) {
+    throw StateError('Wallet operation changed during reconciliation.');
+  }
+  await store.delete(pendingKey);
+  return true;
+}
 
 /// Replaces only the backup for the account already stored on this device.
 /// The caller authenticates the PIN before requesting the replacement phrase.
