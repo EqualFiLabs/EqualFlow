@@ -26,6 +26,10 @@ jobs:
       - name: Show Forge version
         run: forge --version
 
+      - name: Ethlabs release safety tests
+        working-directory: .
+        run: python3 -m unittest discover -s test -p 'test_ethlabs_*.py'
+
       - name: Check out forge-std v1.9.5
         uses: actions/checkout@v4
         with:
