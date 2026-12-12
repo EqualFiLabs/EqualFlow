@@ -14,6 +14,9 @@ from pq_common import ROOT, check, output
 PROJECT = ROOT / "integrations/ethlabs"
 UPSTREAM = PROJECT / "pqai"
 LOCAL_RELEASE = ROOT / "mobile/assets/ethlabs-release.json"
+ROBINHOOD_ENTRY_POINT_HASH = "0xe3a62a0c5b5cb9d217551addb1f46f0d856cb44a2458c4d73898c68b2674deef"
+SENDER_CREATOR = "0x0a630a99df908a81115a3022927be82f9299987e"
+SENDER_CREATOR_HASH = "0xa7d4dd260bca9c96da49f7c0682fdda7f0074694d935815a336d3e60ee3ec6ad"
 
 
 def build_artifacts():
@@ -88,10 +91,14 @@ def run(args):
     block = rpc("eth_blockNumber")
     entry = args.entry_point
     check(entry.lower() == ENTRY_POINT, "unexpected EntryPoint address")
-    check(code_hash(rpc, entry, block) == args.entry_point_runtime_keccak.lower(),
-          "EntryPoint runtime differs from the independently supplied pin")
+    entry_hash = (args.entry_point_runtime_keccak or ROBINHOOD_ENTRY_POINT_HASH).lower()
+    check(args.local_unlocked or entry_hash == ROBINHOOD_ENTRY_POINT_HASH,
+          "keystore deployment requires the reviewed Robinhood EntryPoint pin")
+    check(code_hash(rpc, entry, block) == entry_hash, "EntryPoint runtime differs from the pin")
     sender_creator = address_word(view(rpc, entry, "senderCreator()", block))
+    check(sender_creator == SENDER_CREATOR, "unexpected SenderCreator address")
     sender_creator_hash = code_hash(rpc, sender_creator, block)
+    check(sender_creator_hash == SENDER_CREATOR_HASH, "SenderCreator runtime differs from the pin")
     local, artifacts = build_artifacts()
     if not args.broadcast:
         print(json.dumps({"chainId": 46630, "entryPoint": entry,
@@ -104,7 +111,7 @@ def run(args):
     write_new(journal_path, journal)
     manifest = {"profile": "ethlabs-prague-v1", "chainId": 46630,
                 "upstreamCommit": local["upstreamCommit"],
-                "entryPoint": entry, "entryPointRuntimeKeccak": args.entry_point_runtime_keccak.lower(),
+                "entryPoint": entry, "entryPointRuntimeKeccak": entry_hash,
                 "senderCreator": sender_creator, "senderCreatorRuntimeKeccak": sender_creator_hash,
                 "proxyRuntimeKeccak": local["proxyRuntimeKeccak"]}
     for name in ("proofVerifier", "ecdsaVerifier", "frameHelper", "factory"):
@@ -143,8 +150,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rpc", required=True)
     parser.add_argument("--entry-point", default=ENTRY_POINT)
-    parser.add_argument("--entry-point-runtime-keccak", required=True,
-                        help="independently reviewed bytes32 hash of deployed EntryPoint runtime")
+    parser.add_argument("--entry-point-runtime-keccak",
+                        help="override the Robinhood pin for an unlocked local fixture")
     parser.add_argument("--output", required=True, type=Path)
     signer = parser.add_mutually_exclusive_group(required=True)
     signer.add_argument("--account", help="Foundry keystore account name")

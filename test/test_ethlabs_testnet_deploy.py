@@ -56,5 +56,25 @@ class DeploymentSafetyTest(unittest.TestCase):
             send.assert_not_called()
 
 
+    def test_keystore_cannot_override_entrypoint_pin(self):
+        with TemporaryDirectory() as directory, \
+             patch.object(deploy, "client", return_value=lambda *_: hex(46630)), \
+             patch.object(deploy, "build_artifacts") as build:
+            with self.assertRaisesRegex(RuntimeError, "reviewed Robinhood EntryPoint pin"):
+                deploy.run(self.arguments(Path(directory) / "release.json",
+                                          local_unlocked=None, account="testnet", broadcast=False))
+            build.assert_not_called()
+
+    def test_sender_creator_code_mismatch_stops_before_build(self):
+        with TemporaryDirectory() as directory, \
+             patch.object(deploy, "client", return_value=lambda *_: hex(46630)), \
+             patch.object(deploy, "code_hash", side_effect=[deploy.ROBINHOOD_ENTRY_POINT_HASH, "0x0"]), \
+             patch.object(deploy, "view", return_value="0x" + "00" * 12 + deploy.SENDER_CREATOR[2:]), \
+             patch.object(deploy, "build_artifacts") as build:
+            with self.assertRaisesRegex(RuntimeError, "SenderCreator runtime differs"):
+                deploy.run(self.arguments(Path(directory) / "release.json", entry_point_runtime_keccak=None))
+            build.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
