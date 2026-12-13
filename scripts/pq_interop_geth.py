@@ -17,7 +17,8 @@ CHAIN_ID = 31337
 @contextmanager
 def geth_chain(directory, spec):
     # Build a developer genesis so Geth has its usual Prague system contracts.
-    genesis = json.loads(output(["docker", "run", "--rm", "--network", "none", GETH, "--dev", "dumpgenesis"]))
+    genesis = json.loads(output(["docker", "run", "--rm", "--network", "none", GETH,
+                                 "--verbosity", "0", "--dev", "dumpgenesis"]))
     config = genesis["config"]
     config["chainId"] = CHAIN_ID
     config.pop("osakaTime", None)
@@ -38,7 +39,8 @@ def geth_chain(directory, spec):
         genesis["alloc"][addr[2:].lower()] = {"code": code, "nonce": hex(nonce), "balance": "0x0"}
 
     # This keystore and password are disposable and live only in this private directory.
-    (directory / "password").write_text(token_hex(32) + "\n")
+    with open(os.open(directory / "password", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        file.write(token_hex(32) + "\n")
     mount = ["--user", f"{os.getuid()}:{os.getgid()}",
              "--mount", f"type=bind,src={directory},dst=/fixture"]
     datadir = ["--datadir", "/fixture/data"]

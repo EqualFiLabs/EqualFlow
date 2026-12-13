@@ -1,4 +1,4 @@
-"""Stock Rundler on the disposable Anvil container's shared network."""
+"""Stock Rundler on the disposable execution client's shared network."""
 
 from contextlib import contextmanager
 import json
