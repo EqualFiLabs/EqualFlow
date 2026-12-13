@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Compare versioned leanSPHINCS profiles and settle transfers on disposable Prague Geth."""
+
+import argparse
+import json
+from hashlib import sha256
+from pathlib import Path
+import re
+import runpy
+from secrets import token_bytes
+import subprocess
+from tempfile import TemporaryDirectory, mkdtemp
+import time
+
+from alto_local import RpcError
+from pq_common import ROOT, check, encode, mined_receipt, output
+from pq_interop_build import PROJECT, build_contracts, build_signer, require_sha256, trailer
+from pq_interop_geth import CHAIN_ID, GETH, geth_chain
+from rundler_local import RUNDLER, stock_rundler
+
+helpers = runpy.run_path(str(ROOT / "scripts/pq-bundler-smoke"))
+PACKED, packed = helpers["PACKED"], helpers["packed"]
+EVENT = "UserOperationEvent(bytes32,address,address,uint256,bool,uint256,uint256)"
+MAX_PACKED_BYTES = 8192
+MAX_VERIFICATION_GAS = 500_000
+PROOF_GAS_ALLOWANCE = 140_000
+GAS_FIELDS = ("verificationGasLimit", "callGasLimit", "preVerificationGas")
+TRANSFER = "execute(address,uint256,bytes)"
+AMOUNT = 10**15
+ZERO = "0x" + "00" * 20
+IMPLEMENTATION_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+
+
+def read_profile(name):
+    return json.loads((PROJECT / "profiles" / f"{name}.json").read_text())
+
+
+def view(rpc, target, method, *args):
+    return rpc("eth_call", {"to": target, "data": encode(method, *args)}, "latest")
+
+
+def deploy(rpc, sender, artifacts, contract, args="0x"):
+    creation, commitment = artifacts[contract]
+    tx = rpc("eth_sendTransaction", {"from": sender, "data": creation + args[2:], "gas": hex(12_000_000)})
+    receipt = mined_receipt(rpc, tx)
+    address = receipt["contractAddress"]
+    check(int(receipt["status"], 16) == 1 and address is not None, f"local deployment failed for {contract}")
+    check(trailer(rpc("eth_getCode", address, "latest")) == commitment, f"{contract} runtime metadata mismatch")
+    return address, int(receipt["gasUsed"], 16)
+
+
+def run_signer(signer, command, data):
+    start = time.perf_counter_ns()
+    result = subprocess.run([signer, command], input=data, stdout=subprocess.PIPE, check=True, timeout=30)
+    return result.stdout, (time.perf_counter_ns() - start) / 1_000_000
+
+
+def key_words(key):
+    check(len(key) == 36, "invalid public-key length")
+    return tuple("0x" + part.hex().ljust(64, "0") for part in (key[:18], key[18:]))
+
+
+def verify_solidity(rpc, verifier, public_key, digest, proof):
+    result = view(rpc, verifier, "verify(bytes32,bytes32,bytes32,bytes32,bytes)",
+                  *key_words(public_key), "0x" + digest.hex(), "0x" + "00" * 32, "0x" + proof.hex())
+    return int(result, 16) == 1
+
+
+def check_vector(profile, signer, rpc, verifier):
+    vector = profile["referenceVector"]
+    seed, digest = bytes.fromhex(vector["seed"]), bytes.fromhex(vector["digest"])
+    public_key, _ = run_signer(signer, "keygen", seed)
+    proof, _ = run_signer(signer, "sign", seed + digest)
+    check(public_key.hex() == vector["publicKey"] and sha256(proof).hexdigest() == vector["proofSha256"],
+          "Rust does not match the independently generated reference vector")
+    check(run_signer(signer, "verify", public_key + digest + proof)[0] == b"\x01"
+          and verify_solidity(rpc, verifier, public_key, digest, proof), "reference vector failed verification")
+    changed = bytes([digest[0] ^ 1]) + digest[1:]
+    check(run_signer(signer, "verify", public_key + changed + proof)[0] == b"\x00"
+          and not verify_solidity(rpc, verifier, public_key, changed, proof), "reference vector changed digest accepted")
+    wrong_key = bytes([public_key[0] ^ 1]) + public_key[1:]
+    check(run_signer(signer, "verify", wrong_key + digest + proof)[0] == b"\x00"
+          and not verify_solidity(rpc, verifier, wrong_key, digest, proof), "reference vector wrong key accepted")
+    check(not verify_solidity(rpc, verifier, public_key, digest, proof.ljust(7740, b"\x00")),
+          "verifier accepted the original proof length")
+    print("Reference vector matched in Rust and Solidity.", flush=True)
+
+
+def pack_size(op):
+    packed_bytes = output(["cast", "abi-encode", f"f({PACKED})", packed(op)])
+    return len(bytes.fromhex(packed_bytes[2:]))
+
+
+def signed_operation(profile, signer, seed, rpc, ep, op):
+    digest = view(rpc, ep, f"getUserOpHash({PACKED})", packed(op))
+    proof, milliseconds = run_signer(signer, "sign", seed + bytes.fromhex(digest[2:]))
+    check(len(proof) == profile["proofBytes"], "Rust returned an unexpected proof length")
+    signed = {**op, "signature": "0x" + profile["signatureTag"] + proof.hex()}
+    size = pack_size(signed)
+    check(size <= MAX_PACKED_BYTES, f"signed ABI encoding exceeds the {MAX_PACKED_BYTES}-byte limit")
+    return signed, digest, milliseconds, size
+
+
+def estimate_and_sign(profile, signer, seed, rpc, bundler, ep, op):
+    # Gas fields are part of getUserOpHash. Re-sign the exact gas quote plus slack.
+    initial_gas = dict(zip(GAS_FIELDS, map(hex, (495_000, 110_000, 350_000))))
+    provisional, _, _, _ = signed_operation(profile, signer, seed, rpc, ep, {**op, **initial_gas})
+    estimate = bundler("eth_estimateUserOperationGas",
+                       {field: value for field, value in provisional.items() if field not in GAS_FIELDS}, ep)
+    quote = {field: int(estimate[field], 16) for field in GAS_FIELDS}
+    check(all(value > 0 for value in quote.values()), "invalid gas estimate")
+    gas = {field: value + 4_000 for field, value in quote.items()}
+    check(gas["verificationGasLimit"] < MAX_VERIFICATION_GAS, "estimate plus slack exceeds the verification limit")
+    # Rundler's search changes signed fields. A wrong digest can take the
+    # verifier's early failure path, so leave room for one full proof check.
+    gas["verificationGasLimit"] = min(MAX_VERIFICATION_GAS - 1, gas["verificationGasLimit"] + PROOF_GAS_ALLOWANCE)
+    print(f"nonce={int(op['nonce'], 16)} quote={quote} signed_gas={gas}", flush=True)
+    signed, digest, milliseconds, size = signed_operation(
+        profile, signer, seed, rpc, ep, {**op, **{field: hex(value) for field, value in gas.items()}}
+    )
+    return signed, digest, {
+        "packedBytes": size, "signingMs": milliseconds, "estimate": quote, "signedGas": gas,
+    }
+
+
+def snapshot(rpc, ep, sender, recipient):
+    return (
+        int(view(rpc, ep, "getNonce(address,uint192)", sender, 0), 16),
+        int(rpc("eth_getBalance", sender, "latest"), 16) + int(view(rpc, ep, "balanceOf(address)", sender), 16),
+        int(rpc("eth_getBalance", recipient, "latest"), 16),
+    )
+
+
+def operation_event(receipt, ep, sender, digest):
+    expected = [output(["cast", "keccak", EVENT]), digest, "0x" + sender[2:].lower().zfill(64), "0x" + "00" * 32]
+    events = [log for log in receipt["logs"] if log["address"].lower() == ep.lower() and log["topics"] == expected]
+    check(len(events) == 1, "missing matching EntryPoint UserOperationEvent")
+    data = bytes.fromhex(events[0]["data"][2:])
+    check(len(data) == 128, "unexpected UserOperationEvent data length")
+    return tuple(int.from_bytes(data[i:i + 32], "big") for i in range(0, 128, 32))
+
+
+def measured_validation(rpc, transaction, sender, creator, verifier):
+    trace = rpc("debug_traceTransaction", transaction, {"tracer": "callTracer"})
+    selector = output(["cast", "sig", f"validateUserOp({PACKED},bytes32,uint256)"])
+    validation, = [call for call in trace["calls"]
+                   if call.get("to", "").lower() == sender.lower() and call["input"].startswith(selector)]
+
+    def walk(frame):
+        yield frame
+        for call in frame.get("calls", []):
+            yield from walk(call)
+
+    proof, = [call for call in walk(validation) if call.get("to", "").lower() == verifier.lower()]
+    check("error" not in proof and int(proof["output"], 16) == 1, "verifier trace did not return true")
+    return {
+        "creationGas": sum(int(call["gasUsed"], 16) for call in trace["calls"]
+                           if call.get("to", "").lower() == creator.lower()),
+        "accountValidationGas": int(validation["gasUsed"], 16),
+        "verifierGas": int(proof["gasUsed"], 16),
+    }
+
+
+def settle(rpc, bundler, executor, spec, verifier, op, digest, recipient):
+    ep, sender = spec["address"], op["sender"]
+    before_nonce, before_funds, before_recipient = snapshot(rpc, ep, sender, recipient)
+    check(bundler("eth_sendUserOperation", op, ep) == digest, "bundler admission hash mismatch")
+    for _ in range(120):
+        result = bundler("eth_getUserOperationReceipt", digest)
+        if result is not None:
+            break
+        time.sleep(0.5)
+    check(result is not None and result["success"] is True and result["userOpHash"] == digest
+          and result["entryPoint"].lower() == ep.lower() and result["sender"].lower() == sender.lower()
+          and int(result["nonce"], 16) == before_nonce == int(op["nonce"], 16), "unexpected bundler receipt")
+    tx_hash = result["receipt"]["transactionHash"]
+    receipt = mined_receipt(rpc, tx_hash)
+    tx = rpc("eth_getTransactionByHash", tx_hash)
+    selector = output(["cast", "sig", f"handleOps({PACKED}[],address)"])
+    check(tx["from"].lower() == executor.lower() and tx["to"].lower() == ep.lower()
+          and tx["input"].startswith(selector) and int(receipt["status"], 16) == 1, "unexpected bundle transaction")
+    nonce, success, cost, used = operation_event(receipt, ep, sender, digest)
+    after_nonce, after_funds, after_recipient = snapshot(rpc, ep, sender, recipient)
+    check(nonce == before_nonce and after_nonce == nonce + 1 and success == 1
+          and cost == int(result["actualGasCost"], 16) > 0 and used == int(result["actualGasUsed"], 16) > 0,
+          "EntryPoint event and bundler receipt disagree")
+    check(after_recipient - before_recipient == AMOUNT and before_funds - after_funds == AMOUNT + cost,
+          "unexpected transfer or gas settlement")
+    gas = measured_validation(rpc, tx_hash, sender, spec["senderCreator"], verifier)
+    check(gas["creationGas"] + gas["accountValidationGas"] < int(op["verificationGasLimit"], 16),
+          "measured validation exceeds signed limit")
+    check((gas["creationGas"] > 0) == ("factory" in op), "unexpected account creation during settlement")
+    return {
+        "userOpHash": digest, "transactionHash": tx_hash, "nonce": nonce, "nextNonce": after_nonce,
+        "amountWei": AMOUNT, "userOpGas": used, "bundleGas": int(receipt["gasUsed"], 16), "gasCostWei": cost, **gas,
+    }
+
+
+def reject(rpc, bundler, ep, op, recipient, label, reason):
+    before = snapshot(rpc, ep, op["sender"], recipient)
+    try:
+        bundler("eth_sendUserOperation", op, ep)
+    except RpcError as error:
+        signature_failure = error.code == -32507 or (error.code == -32500 and "AA24" in str(error))
+        nonce_failure = error.code == -32500 and "AA25" in str(error)
+        check(signature_failure if reason == "signature" else nonce_failure,
+              f"unexpected {label} error {error.code}: {error}")
+        check(snapshot(rpc, ep, op["sender"], recipient) == before, f"{label} changed account state")
+        print(f"{label} rejected with {error.code}.", flush=True)
+        return {"label": label, "code": error.code, "message": str(error)}
+    raise RuntimeError(f"bundler accepted {label}")
+
+
+def original_sizes(fields, factory):
+    baseline = read_profile("7740")
+    contents = require_sha256((ROOT / baseline["vector"]).read_bytes(), baseline["vectorSha256"], "original vector")
+    pk, proof = (re.search(rb"^  " + field + rb": '(0x[0-9a-f]+)'$", contents, re.MULTILINE)[1].decode()
+                 for field in (b"public_key", b"signature"))
+    check(len(bytes.fromhex(proof[2:])) == baseline["proofBytes"], "original vector proof length changed")
+    op = {**fields, "signature": "0x" + baseline["signatureTag"] + proof[2:]}
+    repeat = pack_size(op)
+    first = pack_size({**op, "factory": factory,
+                       "factoryData": encode("createAccount(bytes32,address,uint256)", pk, ZERO, 0)})
+    check((first, repeat) == (8480, 8352) and min(first, repeat) > MAX_PACKED_BYTES,
+          "original EthLabs encoding changed")
+    return {"profile": "7740", "firstPackedBytes": first, "repeatPackedBytes": repeat}
+
+
+def smoke(profile, signer, artifacts, rpc, deployer, bundler, executor):
+    spec = profile["entrypoint"]
+    ep = spec["address"]
+    recipient = "0x" + token_bytes(20).hex()
+    verifier, verifier_gas = deploy(rpc, deployer, artifacts, "LeanSphincs")
+    frame, frame_gas = deploy(rpc, deployer, artifacts, "FrameOps")
+    factory, factory_gas = deploy(rpc, deployer, artifacts, "SimpleSphincsAccountFactory",
+                                  output(["cast", "abi-encode", "f(address,address,address)", ep, frame, verifier]))
+    implementation = "0x" + view(rpc, factory, "accountImplementation()")[-40:]
+    check(trailer(rpc("eth_getCode", implementation, "latest")) == artifacts["SimpleSphincsAccount"][1],
+          "factory deployed a different account implementation")
+    check_vector(profile, signer, rpc, verifier)
+    seed = token_bytes(32)
+    public_key, keygen_ms = run_signer(signer, "keygen", seed)
+    key_args = (*key_words(public_key), ZERO, 0)
+    factory_type = "(bytes32,bytes32,address,uint256)"
+    sender = "0x" + view(rpc, factory, f"getAddress{factory_type}", *key_args)[-40:]
+    check(rpc("eth_getCode", sender, "latest") == "0x", "expected a counterfactual account")
+    funding = rpc("eth_sendTransaction", {"from": deployer, "to": sender, "value": hex(2 * 10**18)})
+    check(int(mined_receipt(rpc, funding)["status"], 16) == 1, "failed to fund local counterfactual account")
+    base = {"sender": sender, "callData": encode(TRANSFER, recipient, AMOUNT, "0x"), "signature": "0x",
+            "maxFeePerGas": hex(5 * 10**9), "maxPriorityFeePerGas": hex(2 * 10**9)}
+    creation = {"factory": factory, "factoryData": encode(f"createAccount{factory_type}", *key_args)}
+    reports = {}
+    for nonce, label in enumerate(("first", "repeat")):
+        fields = {**base, "nonce": hex(nonce), **(creation if nonce == 0 else {})}
+        final, digest, record = estimate_and_sign(profile, signer, seed, rpc, bundler, ep, fields)
+        check(record["packedBytes"] == (6432 if nonce == 0 else 6272), "unexpected 5646 ABI encoding")
+        proof = bytes.fromhex(final["signature"][4:])
+        check(run_signer(signer, "verify", public_key + bytes.fromhex(digest[2:]) + proof)[0] == b"\x01",
+              "Rust rejected the fresh proof under the generated key")
+        if nonce == 1:
+            # Submit a changed proof at the correct nonce so a nonce error cannot mask signature validation.
+            invalid = {**final, "signature": final["signature"][:-2] + f"{int(final['signature'][-2:], 16) ^ 1:02x}"}
+            invalid_result = reject(rpc, bundler, ep, invalid, recipient, "invalid proof", "signature")
+            changed = {**final, "callData": encode(TRANSFER, recipient, AMOUNT + 1, "0x")}
+            changed_result = reject(rpc, bundler, ep, changed, recipient, "changed transfer", "signature")
+        record.update(settle(rpc, bundler, executor, spec, verifier, final, digest, recipient))
+        reports[label] = record
+        print(f"{label} confirmed, {record['packedBytes']} packed bytes, {record['bundleGas']} bundle gas.",
+              flush=True)
+        if nonce == 0:
+            check(trailer(rpc("eth_getCode", sender, "latest")) == artifacts["ERC1967Proxy"][1]
+                  and int(rpc("eth_getStorageAt", sender, IMPLEMENTATION_SLOT, "latest"), 16) == int(implementation, 16),
+                  "account proxy implementation mismatch")
+            owner = view(rpc, sender, "owner()").lower()
+            check(owner == "0x" + "".join(word[2:] for word in key_words(public_key))
+                  and int(view(rpc, sender, "recoveryKey()"), 16) == 0, "proxy initialization mismatch")
+    replay_result = reject(rpc, bundler, ep, final, recipient, "included nonce replay", "nonce")
+    return {
+        "referenceVector": "passed", "keygenMs": keygen_ms, "operations": reports,
+        "negativeControls": [invalid_result, changed_result, replay_result],
+        "setupGas": {"verifier": verifier_gas, "frameHelper": frame_gas, "factoryAndImplementation": factory_gas},
+        "originalSizeControl": original_sizes(final, factory),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=("5646",), default="5646")
+    parser.add_argument("--entrypoint", choices=("0.8",), default="0.8")
+    args = parser.parse_args()
+    profile = read_profile(args.profile)
+    check(args.entrypoint == profile["entrypoint"]["version"], "unsupported profile and EntryPoint combination")
+    check((profile["publicKeyBytes"], profile["proofBytes"], profile["messageBytes"],
+           profile["messageEncoding"], profile["signatureTag"]) == (36, 5646, 36, "digest32 || 0x00000000", "00"),
+          "profile encoding differs from the signer and fixture")
+    out = PROJECT / "out"
+    out.mkdir(exist_ok=True)
+    work = Path(mkdtemp(prefix=f"interop-{args.profile}-", dir=out))
+    print(f"Build and report directory {work.relative_to(ROOT)}", flush=True)
+    signer = build_signer(profile)
+    artifacts = build_contracts(profile, work)
+    spec = profile["entrypoint"]
+    with TemporaryDirectory(prefix="equalflow-interop-") as directory:
+        chain_dir, bundler_dir = (Path(directory) / name for name in ("geth", "rundler"))
+        for service_dir in (chain_dir, bundler_dir):
+            service_dir.mkdir(mode=0o700)
+        with geth_chain(chain_dir, spec) as (container, rpc, deployer):
+            with stock_rundler(bundler_dir, container, rpc, "v" + args.entrypoint,
+                               spec["address"], fund_from=deployer) as (bundler, executor):
+                result = smoke(profile, signer, artifacts, rpc, deployer, bundler, executor)
+    report = {
+        "profile": args.profile, "pins": profile, "chainId": CHAIN_ID, "fork": "prague",
+        "proofBytes": profile["proofBytes"], "signatureBytes": profile["proofBytes"] + 1,
+        "executionImage": GETH, "bundlerImage": RUNDLER, "environment": "disposable local chain", **result,
+    }
+    report_path = work / "report.json"
+    report_path.write_text(json.dumps(report, indent=2) + "\n")
+    original = report["originalSizeControl"]
+    print(f"Original proof size control {original['firstPackedBytes']}/{original['repeatPackedBytes']} bytes.")
+    print(f"Stock Rundler EntryPoint v{args.entrypoint} smoke passed. Report {report_path.relative_to(ROOT)}")
+
+
+if __name__ == "__main__":
+    main()

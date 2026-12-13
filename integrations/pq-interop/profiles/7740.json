@@ -1,0 +1,7 @@
+{
+  "ethlabsRevision": "d4d93bcfccb1dc2e85bbdd462ac960af2152e344",
+  "proofBytes": 7740,
+  "signatureTag": "00",
+  "vector": "smart-contracts/testdata/lean-sphincs/c4474ed4/verify/verify_valid_zero_seed/data.yaml",
+  "vectorSha256": "55ca5339e684f6d28941cc8142ce486a84779f5d6162cea19b643471cca39382"
+}
