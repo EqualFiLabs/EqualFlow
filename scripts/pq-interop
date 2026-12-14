@@ -49,10 +49,17 @@ def deploy(rpc, sender, artifacts, contract, args="0x"):
     return address, int(receipt["gasUsed"], 16)
 
 
-def run_signer(signer, command, data):
-    start = time.perf_counter_ns()
-    result = subprocess.run([signer, command], input=data, stdout=subprocess.PIPE, check=True, timeout=30)
-    return result.stdout, (time.perf_counter_ns() - start) / 1_000_000
+class Signer:
+    def __init__(self, executable):
+        self.executable = executable
+        self.sign_requests = 0
+
+    def run(self, command, data):
+        if command == "sign":
+            self.sign_requests += 1
+        start = time.perf_counter_ns()
+        result = subprocess.run([self.executable, command], input=data, stdout=subprocess.PIPE, check=True, timeout=30)
+        return result.stdout, (time.perf_counter_ns() - start) / 1_000_000
 
 
 def key_words(key):
@@ -69,17 +76,17 @@ def verify_solidity(rpc, verifier, public_key, digest, proof):
 def check_vector(profile, signer, rpc, verifier):
     vector = profile["referenceVector"]
     seed, digest = bytes.fromhex(vector["seed"]), bytes.fromhex(vector["digest"])
-    public_key, _ = run_signer(signer, "keygen", seed)
-    proof, _ = run_signer(signer, "sign", seed + digest)
+    public_key, _ = signer.run("keygen", seed)
+    proof, _ = signer.run("sign", seed + digest)
     check(public_key.hex() == vector["publicKey"] and sha256(proof).hexdigest() == vector["proofSha256"],
           "Rust does not match the independently generated reference vector")
-    check(run_signer(signer, "verify", public_key + digest + proof)[0] == b"\x01"
+    check(signer.run("verify", public_key + digest + proof)[0] == b"\x01"
           and verify_solidity(rpc, verifier, public_key, digest, proof), "reference vector failed verification")
     changed = bytes([digest[0] ^ 1]) + digest[1:]
-    check(run_signer(signer, "verify", public_key + changed + proof)[0] == b"\x00"
+    check(signer.run("verify", public_key + changed + proof)[0] == b"\x00"
           and not verify_solidity(rpc, verifier, public_key, changed, proof), "reference vector changed digest accepted")
     wrong_key = bytes([public_key[0] ^ 1]) + public_key[1:]
-    check(run_signer(signer, "verify", wrong_key + digest + proof)[0] == b"\x00"
+    check(signer.run("verify", wrong_key + digest + proof)[0] == b"\x00"
           and not verify_solidity(rpc, verifier, wrong_key, digest, proof), "reference vector wrong key accepted")
     check(not verify_solidity(rpc, verifier, public_key, digest, proof.ljust(7740, b"\x00")),
           "verifier accepted the original proof length")
@@ -93,7 +100,7 @@ def pack_size(op):
 
 def signed_operation(profile, signer, seed, rpc, ep, op):
     digest = view(rpc, ep, f"getUserOpHash({PACKED})", packed(op))
-    proof, milliseconds = run_signer(signer, "sign", seed + bytes.fromhex(digest[2:]))
+    proof, milliseconds = signer.run("sign", seed + bytes.fromhex(digest[2:]))
     check(len(proof) == profile["proofBytes"], "Rust returned an unexpected proof length")
     signed = {**op, "signature": "0x" + profile["signatureTag"] + proof.hex()}
     size = pack_size(signed)
@@ -101,26 +108,16 @@ def signed_operation(profile, signer, seed, rpc, ep, op):
     return signed, digest, milliseconds, size
 
 
-def estimate_and_sign(profile, signer, seed, rpc, bundler, ep, op):
-    # Gas fields are part of getUserOpHash. Re-sign the exact gas quote plus slack.
-    initial_gas = dict(zip(GAS_FIELDS, map(hex, (495_000, 110_000, 350_000))))
-    provisional, _, _, _ = signed_operation(profile, signer, seed, rpc, ep, {**op, **initial_gas})
-    estimate = bundler("eth_estimateUserOperationGas",
-                       {field: value for field, value in provisional.items() if field not in GAS_FIELDS}, ep)
+def estimate_gas(bundler, ep, op, dummy):
+    estimate = bundler("eth_estimateUserOperationGas", {**op, "signature": dummy}, ep)
     quote = {field: int(estimate[field], 16) for field in GAS_FIELDS}
     check(all(value > 0 for value in quote.values()), "invalid gas estimate")
     gas = {field: value + 4_000 for field, value in quote.items()}
     check(gas["verificationGasLimit"] < MAX_VERIFICATION_GAS, "estimate plus slack exceeds the verification limit")
-    # Rundler's search changes signed fields. A wrong digest can take the
-    # verifier's early failure path, so leave room for one full proof check.
+    # The dummy can fail early, so leave room for one full proof check.
     gas["verificationGasLimit"] = min(MAX_VERIFICATION_GAS - 1, gas["verificationGasLimit"] + PROOF_GAS_ALLOWANCE)
     print(f"nonce={int(op['nonce'], 16)} quote={quote} signed_gas={gas}", flush=True)
-    signed, digest, milliseconds, size = signed_operation(
-        profile, signer, seed, rpc, ep, {**op, **{field: hex(value) for field, value in gas.items()}}
-    )
-    return signed, digest, {
-        "packedBytes": size, "signingMs": milliseconds, "estimate": quote, "signedGas": gas,
-    }
+    return quote, gas
 
 
 def snapshot(rpc, ep, sender, recipient):
@@ -226,7 +223,7 @@ def original_sizes(fields, factory):
     return {"profile": "7740", "firstPackedBytes": first, "repeatPackedBytes": repeat}
 
 
-def smoke(profile, signer, artifacts, rpc, deployer, bundler, executor):
+def smoke(profile, signer_path, artifacts, rpc, deployer, bundler, executor):
     spec = profile["entrypoint"]
     ep = spec["address"]
     recipient = "0x" + token_bytes(20).hex()
@@ -237,9 +234,10 @@ def smoke(profile, signer, artifacts, rpc, deployer, bundler, executor):
     implementation = "0x" + view(rpc, factory, "accountImplementation()")[-40:]
     check(trailer(rpc("eth_getCode", implementation, "latest")) == artifacts["SimpleSphincsAccount"][1],
           "factory deployed a different account implementation")
-    check_vector(profile, signer, rpc, verifier)
+    check_vector(profile, Signer(signer_path), rpc, verifier)
+    wallet = Signer(signer_path)
     seed = token_bytes(32)
-    public_key, keygen_ms = run_signer(signer, "keygen", seed)
+    public_key, keygen_ms = wallet.run("keygen", seed)
     key_args = (*key_words(public_key), ZERO, 0)
     factory_type = "(bytes32,bytes32,address,uint256)"
     sender = "0x" + view(rpc, factory, f"getAddress{factory_type}", *key_args)[-40:]
@@ -249,24 +247,35 @@ def smoke(profile, signer, artifacts, rpc, deployer, bundler, executor):
     base = {"sender": sender, "callData": encode(TRANSFER, recipient, AMOUNT, "0x"), "signature": "0x",
             "maxFeePerGas": hex(5 * 10**9), "maxPriorityFeePerGas": hex(2 * 10**9)}
     creation = {"factory": factory, "factoryData": encode(f"createAccount{factory_type}", *key_args)}
+    # Match the tagged signature length and budget for nonzero proof bytes.
+    dummy = "0x" + profile["signatureTag"] + "ff" * profile["proofBytes"]
     reports = {}
     for nonce, label in enumerate(("first", "repeat")):
         fields = {**base, "nonce": hex(nonce), **(creation if nonce == 0 else {})}
-        final, digest, record = estimate_and_sign(profile, signer, seed, rpc, bundler, ep, fields)
-        check(record["packedBytes"] == (6432 if nonce == 0 else 6272), "unexpected 5646 ABI encoding")
+        before = wallet.sign_requests
+        quote, gas = estimate_gas(bundler, ep, fields, dummy)
+        check(wallet.sign_requests == before, "gas estimation consumed a signing request")
+        fields.update({field: hex(value) for field, value in gas.items()})
+        final, digest, milliseconds, size = signed_operation(profile, wallet, seed, rpc, ep, fields)
+        check(size == (6432 if nonce == 0 else 6272), "unexpected 5646 ABI encoding")
         proof = bytes.fromhex(final["signature"][4:])
-        check(run_signer(signer, "verify", public_key + bytes.fromhex(digest[2:]) + proof)[0] == b"\x01",
+        check(wallet.run("verify", public_key + bytes.fromhex(digest[2:]) + proof)[0] == b"\x01",
               "Rust rejected the fresh proof under the generated key")
+        requests = wallet.sign_requests - before
+        check(requests == 1, f"{label} transfer used {requests} wallet signing requests")
         if nonce == 1:
-            # Submit a changed proof at the correct nonce so a nonce error cannot mask signature validation.
+            # Use the current nonce so a nonce error cannot mask a signature failure.
+            dummy_result = reject(rpc, bundler, ep, {**final, "signature": dummy},
+                                  recipient, "dummy signature", "signature")
             invalid = {**final, "signature": final["signature"][:-2] + f"{int(final['signature'][-2:], 16) ^ 1:02x}"}
             invalid_result = reject(rpc, bundler, ep, invalid, recipient, "invalid proof", "signature")
             changed = {**final, "callData": encode(TRANSFER, recipient, AMOUNT + 1, "0x")}
             changed_result = reject(rpc, bundler, ep, changed, recipient, "changed transfer", "signature")
-        record.update(settle(rpc, bundler, executor, spec, verifier, final, digest, recipient))
+        record = settle(rpc, bundler, executor, spec, verifier, final, digest, recipient)
+        record.update(packedBytes=size, signingMs=milliseconds, signingRequests=requests, estimate=quote, signedGas=gas)
         reports[label] = record
-        print(f"{label} confirmed, {record['packedBytes']} packed bytes, {record['bundleGas']} bundle gas.",
-              flush=True)
+        print(f"{label} confirmed, {size} packed bytes, {record['bundleGas']} bundle gas, "
+              f"{requests} wallet signing request.", flush=True)
         if nonce == 0:
             check(trailer(rpc("eth_getCode", sender, "latest")) == artifacts["ERC1967Proxy"][1]
                   and int(rpc("eth_getStorageAt", sender, IMPLEMENTATION_SLOT, "latest"), 16) == int(implementation, 16),
@@ -275,9 +284,10 @@ def smoke(profile, signer, artifacts, rpc, deployer, bundler, executor):
             check(owner == "0x" + "".join(word[2:] for word in key_words(public_key))
                   and int(view(rpc, sender, "recoveryKey()"), 16) == 0, "proxy initialization mismatch")
     replay_result = reject(rpc, bundler, ep, final, recipient, "included nonce replay", "nonce")
+    check(wallet.sign_requests == len(reports), "unexpected wallet signing requests outside transfers")
     return {
         "referenceVector": "passed", "keygenMs": keygen_ms, "operations": reports,
-        "negativeControls": [invalid_result, changed_result, replay_result],
+        "negativeControls": [dummy_result, invalid_result, changed_result, replay_result],
         "setupGas": {"verifier": verifier_gas, "frameHelper": frame_gas, "factoryAndImplementation": factory_gas},
         "originalSizeControl": original_sizes(final, factory),
     }
