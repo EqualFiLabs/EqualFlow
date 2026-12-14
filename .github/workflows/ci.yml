@@ -72,6 +72,11 @@ jobs:
         run: make pq-bundler-smoke
       - name: Stock Rundler v0.9 compatibility
         run: make pq-bundler-compat
+      - name: Pinned leanSPHINCS and EntryPoint v0.8 interoperability
+        run: |
+          git submodule update --init --depth 1 -- integrations/ethlabs/pqai
+          git -C integrations/ethlabs/pqai submodule update --init --depth 1 -- lib/account-abstraction lib/openzeppelin-contracts
+          make pq-interop
 
   mobile:
     runs-on: ubuntu-latest

@@ -21,3 +21,9 @@ pq-bundler-compat:
 .PHONY: pq-ethlabs-smoke
 pq-ethlabs-smoke:
 	@python3 -B scripts/ethlabs-smoke $(if $(DEVICE),--device "$(DEVICE)",--host-test)
+
+PROFILE ?= 5646
+ENTRYPOINT ?= 0.8
+.PHONY: pq-interop
+pq-interop:
+	@python3 -B scripts/pq-interop --profile "$(PROFILE)" --entrypoint "$(ENTRYPOINT)"

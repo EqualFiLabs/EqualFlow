@@ -1,0 +1,434 @@
+--- a/src/LeanSphincsSimpleAccount.sol
++++ b/src/LeanSphincsSimpleAccount.sol
+@@ -4,53 +4,32 @@
+ /* solhint-disable no-inline-assembly */
+
+ import "@openzeppelin/contracts/proxy/utils/Initializable.sol";
++import "./LeanSphincs.sol";
+ import "@openzeppelin/contracts/proxy/utils/UUPSUpgradeable.sol";
+ import "account-abstraction/core/BaseAccount.sol";
+ import "account-abstraction/core/Helpers.sol";
+ import "account-abstraction/accounts/callback/TokenCallbackHandler.sol";
+
+
+-/**
+- * @title LeanSphincsSimpleAccount
+- * @notice eth-infinitism's SimpleAccount (develop branch) with the ECDSA owner replaced by a
+- *         leanSPHINCS public key (post-quantum, hash-based, stateless), in the exact scheme
+- *         EIP-8141 pins for its LEANSPHINCS_VERIFIER (EthLib f0e41b61, see LeanSphincsVerifier.sol).
+- *
+- *  Differences from SimpleAccount, and why:
+- *  - The "owner" is a 32-byte leanSPHINCS public key `PK.seed || PK.root` in one storage slot.
+- *    `userOp.signature` is the raw 7,740-byte leanSPHINCS signature over `userOpHash`, checked by
+- *    a shared, stateless LeanSphincsProofVerifier: the same contract (and input format,
+- *    `key || msg || signature`) that serves as an EIP-8141 PROOF-frame verifier.
+- *  - There is no owner EOA, so nothing can call the account directly. `execute` and
+- *    `executeBatch` are EntryPoint-only, and the owner-only functions (`withdrawDepositTo`,
+- *    `rotateOwnerKey`, UUPS upgrades) are reachable only from the account itself, i.e. through a
+- *    validated UserOperation that calls `execute(address(this), 0, ...)`.
+- *  - `_validateSignature` never reverts on a bad signature: a malformed or wrong signature
+- *    returns SIG_VALIDATION_FAILED, as ERC-4337 asks.
+- *  - `rotateOwnerKey` is added. A leanSPHINCS key is rated for a bounded number of signatures
+- *    (2^30 at full security for this parameter set), so moving to a fresh key without
+- *    redeploying is useful. SimpleAccount itself can only change owners by upgrading.
+- *
+- *  leanSPHINCS is stateless: the signer does not have to remember which keys it has used, so
+- *  the same key can sign from several devices and backups without coordination.
+- */
++/// @notice EthLabs ERC-4337 account backed by a shared verifier for the 36-byte key profile.
+ contract LeanSphincsSimpleAccount is BaseAccount, TokenCallbackHandler, UUPSUpgradeable, Initializable {
+-    /// @dev The owner key, `PK.seed (16) || PK.root (16)`.
++    /// @dev Left-aligned 18-byte public seed and root in separate words.
+     bytes32 private _publicKey;
++    bytes32 private _publicRoot;
+
+     IEntryPoint private immutable _entryPoint;
+
+-    /// @notice The shared leanSPHINCS verifier (LeanSphincsProofVerifier): a call with input
+-    ///         `publicKey || message || signature` succeeds iff the signature is valid.
++    /// @notice The shared verifier for the 5,646-byte leanSPHINCS proof.
+     address public immutable proofVerifier;
+
+-    uint256 internal constant SIG_LEN = 7740;
++    uint256 internal constant SIG_LEN = 5646;
+
+-    event LeanSphincsAccountInitialized(IEntryPoint indexed entryPoint, bytes32 publicKey);
+-    event OwnerKeyRotated(bytes32 publicKey);
++    event LeanSphincsAccountInitialized(IEntryPoint indexed entryPoint, bytes32 publicKey, bytes32 publicRoot);
++    event OwnerKeyRotated(bytes32 publicKey, bytes32 publicRoot);
+
+     error NotOwner(address msgSender, address entity);
+     error ZeroPublicKey();
++    error KeyPadding();
+     error NoVerifierCode();
+
+     modifier onlyOwner() {
+@@ -74,9 +53,11 @@
+         _disableInitializers();
+     }
+
+-    /// @notice The owner's leanSPHINCS public key, `PK.seed || PK.root`.
+-    function owner() public view returns (bytes32 publicKey) {
+-        return _publicKey;
++    /// @notice The owner's left-aligned leanSPHINCS public-key words.
++    /// @return publicKey Padded public seed.
++    /// @return publicRoot Padded public root.
++    function owner() public view returns (bytes32 publicKey, bytes32 publicRoot) {
++        return (_publicKey, _publicRoot);
+     }
+
+     /// @dev The owner is the account itself: a validated UserOperation calling back into it.
+@@ -84,22 +65,28 @@
+         require(msg.sender == address(this), NotOwner(msg.sender, address(this)));
+     }
+
+-    /// @param publicKey the leanSPHINCS public key, `PK.seed (16) || PK.root (16)`
+-    function initialize(bytes32 publicKey) public virtual initializer {
+-        _setOwnerKey(publicKey);
+-        emit LeanSphincsAccountInitialized(entryPoint(), publicKey);
++    /// @notice Initialize the proxy with the leanSPHINCS owner key.
++    /// @param publicKey Padded public seed.
++    /// @param publicRoot Padded public root.
++    function initialize(bytes32 publicKey, bytes32 publicRoot) public virtual initializer {
++        _setOwnerKey(publicKey, publicRoot);
++        emit LeanSphincsAccountInitialized(entryPoint(), publicKey, publicRoot);
+     }
+
+-    /// @notice Replace the owner key. Only through a UserOperation the current key signed.
+-    function rotateOwnerKey(bytes32 publicKey) external onlyOwner {
+-        _setOwnerKey(publicKey);
+-        emit OwnerKeyRotated(publicKey);
++    /// @notice Replace the owner key through a UserOperation signed by the current owner.
++    /// @param publicKey Padded public seed.
++    /// @param publicRoot Padded public root.
++    function rotateOwnerKey(bytes32 publicKey, bytes32 publicRoot) external onlyOwner {
++        _setOwnerKey(publicKey, publicRoot);
++        emit OwnerKeyRotated(publicKey, publicRoot);
+     }
+
+-    /// @dev Every 32-byte value is a well-formed key; zero is refused as the likely unset value.
+-    function _setOwnerKey(bytes32 publicKey) internal virtual {
++    /// @dev Reject a zero seed or noncanonical right padding.
++    function _setOwnerKey(bytes32 publicKey, bytes32 publicRoot) internal virtual {
+         require(publicKey != 0, ZeroPublicKey());
++        require(uint112(uint256(publicKey)) == 0 && uint112(uint256(publicRoot)) == 0, KeyPadding());
+         _publicKey = publicKey;
++        _publicRoot = publicRoot;
+     }
+
+     /// @dev Only the EntryPoint: there is no owner EOA to call directly.
+@@ -113,19 +100,10 @@
+         return _checkLeanSphincs(userOpHash, userOp.signature) ? SIG_VALIDATION_SUCCESS : SIG_VALIDATION_FAILED;
+     }
+
+-    /// @dev True iff `sig` is a valid leanSPHINCS signature of `hash` under the owner key: the
+-    ///      verifier call succeeds. A signature of the wrong length is false, never a revert.
++    /// @dev The verifier checks the 32-byte digest with a four-zero-byte suffix.
+     function _checkLeanSphincs(bytes32 hash, bytes calldata sig) internal view returns (bool ok) {
+         if (sig.length != SIG_LEN) return false;
+-        address v = proofVerifier;
+-        bytes32 pk = _publicKey;
+-        assembly ("memory-safe") {
+-            let p := mload(0x40)
+-            mstore(p, pk)
+-            mstore(add(p, 0x20), hash)
+-            calldatacopy(add(p, 0x40), sig.offset, SIG_LEN)
+-            ok := staticcall(gas(), v, p, add(0x40, SIG_LEN), 0, 0)
+-        }
++        return LeanSphincs(proofVerifier).verify(_publicKey, _publicRoot, hash, bytes32(0), sig);
+     }
+
+     /**
+--- a/src/LeanSphincsFrameAccount.sol
++++ b/src/LeanSphincsFrameAccount.sol
+@@ -4,37 +4,7 @@
+ import "./LeanSphincsSimpleAccount.sol";
+ import "./frame/FrameOps.sol";
+
+-/**
+- * @title LeanSphincsFrameAccount
+- * @notice LeanSphincsSimpleAccount (one leanSPHINCS key, ERC-4337 today) that is also a sender for
+- *         EIP-8141 frame transactions, as specified at lightclient/EIPs at commit 040e94a488a536414436b5a574ccca9355f088ce,
+- *         with no upgrade needed when that EIP ships or when leanSPHINCS is enshrined.
+- *
+- *  ERC-4337: unchanged from LeanSphincsSimpleAccount (`validateUserOp`, `execute`, `executeBatch`).
+- *
+- *  Frame transactions: the account's VERIFY frame calls it from ENTRY_POINT (0xaa) with empty data,
+- *  which lands in `receive()`. Through the EIP-8141 instructions of its helper (src/frame/FrameOps.yul,
+- *  reached by DELEGATECALL), the account:
+- *    1. looks through the transaction's PROOF frames for the claim
+- *       `(verifier, publicKey, compute_sig_hash(tx))` from a verifier the account trusts:
+- *       - the LEANSPHINCS_VERIFIER the protocol will enshrine, recognized by its address range
+- *         (EIP-1352 precompile range outside the RIP range: there, only a protocol verifier can make a
+- *         claim hold), since the spec has not assigned the address yet; or
+- *       - `proofVerifier`, the LeanSphincsProofVerifier contract that also checks the account's
+- *         UserOperations, so the account can send frame transactions before leanSPHINCS is enshrined;
+- *    2. calls `APPROVE` with the scope the frame's flags allow (self_verify 0x3, only_verify 0x2, or
+- *       0x1 when the account pays for another sender), and exits.
+- *  SENDER frames then act as the account directly (`caller = tx.sender`), so they can call any target,
+- *  or the account itself: `execute`/`executeBatch` and the owner-only functions accept `msg.sender == this`.
+- *
+- *  The key, the signature bytes (7,740) and the address are the same on both paths: the frame
+- *  transaction's PROOF frame carries `publicKey || 0 || signature`, the same signature format a
+- *  UserOperation carries, over the frame transaction's canonical signature hash.
+- *
+- *  Key rule: a key must not look like a left-padded address (top 96 bits zero). The secp256k1 and
+- *  P-256 protocol verifiers take an address as `key`; this keeps any claim of theirs from ever
+- *  matching the account's key. A random leanSPHINCS key fails this with probability 2^-96.
+- */
++/// @notice EthLabs frame account base with frame verification disabled in this fixture.
+ contract LeanSphincsFrameAccount is LeanSphincsSimpleAccount {
+     /// @notice EIP-8141 ENTRY_POINT: the caller of DEFAULT, VERIFY and PROOF frames.
+     address public constant FRAME_ENTRY_POINT = FrameOps.ENTRY_POINT;
+@@ -52,17 +22,8 @@
+         frameVerifyHelper = aFrameVerifyHelper;
+     }
+
+-    /// @dev From ENTRY_POINT with no data: an EIP-8141 VERIFY (or approving DEFAULT) frame. Anything
+-    ///      else is a plain ether transfer. No other caller can be ENTRY_POINT, and outside a frame
+-    ///      transaction the helper halts on its first EIP-8141 instruction.
+     receive() external payable override {
+-        if (msg.sender == FRAME_ENTRY_POINT) _verifyFrame();
+-    }
+-
+-    function _verifyFrame() internal virtual {
+-        require(FrameOps.findClaim(frameVerifyHelper, proofVerifier, owner(), FrameOps.LEANSPHINCS_DATA_LENGTH),
+-            InvalidProof());
+-        FrameOps.approve(frameVerifyHelper);
++        if (msg.sender == FRAME_ENTRY_POINT) revert InvalidProof();
+     }
+
+     /// @dev The EntryPoint (ERC-4337), or the account itself (a SENDER frame calling the account).
+@@ -71,8 +32,8 @@
+         _requireFromEntryPoint();
+     }
+
+-    function _setOwnerKey(bytes32 publicKey) internal virtual override {
++    function _setOwnerKey(bytes32 publicKey, bytes32 publicRoot) internal virtual override {
+         require(uint256(publicKey) >> 160 != 0, AddressLikeKey());
+-        super._setOwnerKey(publicKey);
++        super._setOwnerKey(publicKey, publicRoot);
+     }
+ }
+--- a/src/SimpleSphincsAccount.sol
++++ b/src/SimpleSphincsAccount.sol
+@@ -4,47 +4,13 @@
+ /* solhint-disable no-inline-assembly */
+
+ import "@openzeppelin/contracts/interfaces/IERC1271.sol";
+-import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
+ import "./LeanSphincsFrameAccount.sol";
+
+-/**
+- * @title SimpleSphincsAccount
+- * @notice The leanSPHINCS account in the shape of Yoav Weiss's Emergency PQ account plan, on top of
+- *         LeanSphincsFrameAccount (ERC-4337 today, EIP-8141 frame transactions with no upgrade):
+- *         a leanSPHINCS key for everything, plus an ECDSA recovery key for one emergency exit.
+- *
+- *  ERC-4337: `userOp.signature = type (1) || signature`:
+- *    0x00 || leanSPHINCS signature (7,740 bytes) over `userOpHash`, by the owner key: normal use.
+- *    0x01 || r || s || v (65 bytes, low s) over `userOpHash`, by the recovery key: emergency exit,
+- *         for example with a hardware wallet that cannot sign leanSPHINCS. The key is burned in
+- *         validation (set to zero), so its revealed public key cannot be used again. The same
+- *         operation may install a new recovery key by calling `setRecoveryKey`.
+- *  There is no aggregator type.
+- *
+- *  EIP-8141 frame transactions: the VERIFY frame approves on
+- *    - a leanSPHINCS claim for the owner key (as LeanSphincsFrameAccount), or
+- *    - an ECDSA claim for the recovery key (SECP256K1_VERIFIER, recognized by address range and the
+- *      129-byte proof frame, or `ecdsaVerifier`), if the first frame after it that can change state
+- *      is a SENDER frame to the account calling `setRecoveryKey(k)` with `k` not the used key, no
+- *      value, outside any atomic batch and with RECOVERY_EXECUTION_GAS: the frame-transaction form
+- *      of the burn, which cannot fail once the transaction is valid.
+- *
+- *  EIP-1271: leanSPHINCS only, never ECDSA. `signature = 0x00 || leanSPHINCS signature` over the
+- *  EIP-712 digest of `SimpleSphincsAccountMessage(bytes32 hash)` in this account's domain, so a
+- *  signature for one account is never valid for another account that has the same key.
+- */
++/// @notice EthLabs smart account with a 0x00-tagged leanSPHINCS proof and disabled recovery.
+ contract SimpleSphincsAccount is LeanSphincsFrameAccount, IERC1271 {
+-    /// @notice The ECDSA recovery key, or zero when there is none (never set, burned or removed).
+-    address public recoveryKey;
+-
+-    /// @notice EcdsaProofVerifier: frame transactions' ECDSA claims before SECP256K1_VERIFIER exists.
+-    address public immutable ecdsaVerifier;
+-
++    /// @notice Fixed zero value for the disabled ECDSA recovery key.
++    address public constant recoveryKey = address(0);
+     uint8 public constant SIG_TYPE_SPHINCS = 0x00;
+-    uint8 public constant SIG_TYPE_RECOVERY = 0x01;
+-
+-    /// @notice Execution gas a frame transaction's `setRecoveryKey` frame must carry (no new storage).
+-    uint256 public constant RECOVERY_EXECUTION_GAS = 40_000;
+
+     bytes32 internal constant DOMAIN_TYPEHASH =
+         keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+@@ -52,36 +18,25 @@
+     bytes32 internal constant VERSION_HASH = keccak256("1");
+     bytes32 public constant MESSAGE_TYPEHASH = keccak256("SimpleSphincsAccountMessage(bytes32 hash)");
+
+-    event RecoveryKeySet(address recoveryKey);
+-    event RecoveryKeyUsed(address recoveryKey);
++    error UseInitializeWithRecoveryKey();
++    error RecoveryDisabled();
+
+-    error UseInitializeWithRecoveryKey();
+-    error NoRecoveryFrame();
++    constructor(IEntryPoint anEntryPoint, address aFrameHelper, address aProofVerifier)
++        LeanSphincsFrameAccount(anEntryPoint, aFrameHelper, aProofVerifier)
++    {}
+
+-    constructor(IEntryPoint anEntryPoint, address aFrameHelper, address aProofVerifier, address anEcdsaVerifier)
+-        LeanSphincsFrameAccount(anEntryPoint, aFrameHelper, aProofVerifier)
+-    {
+-        require(anEcdsaVerifier.code.length > 0, NoVerifierCode());
+-        ecdsaVerifier = anEcdsaVerifier;
++    /// @notice Initialize the proxy with a leanSPHINCS key and no recovery.
++    /// @param publicKey Padded public seed.
++    /// @param publicRoot Padded public root.
++    /// @param aRecoveryKey Must be zero.
++    function initialize(bytes32 publicKey, bytes32 publicRoot, address aRecoveryKey) public initializer {
++        require(aRecoveryKey == address(0), RecoveryDisabled());
++        _setOwnerKey(publicKey, publicRoot);
++        emit LeanSphincsAccountInitialized(entryPoint(), publicKey, publicRoot);
+     }
+
+-    /// @param publicKey the leanSPHINCS owner key
+-    /// @param aRecoveryKey the ECDSA recovery key; zero for none
+-    function initialize(bytes32 publicKey, address aRecoveryKey) public initializer {
+-        _setOwnerKey(publicKey);
+-        recoveryKey = aRecoveryKey;
+-        emit LeanSphincsAccountInitialized(entryPoint(), publicKey);
+-        emit RecoveryKeySet(aRecoveryKey);
+-    }
+-
+-    function initialize(bytes32) public pure override {
++    function initialize(bytes32, bytes32) public pure override {
+         revert UseInitializeWithRecoveryKey();
+-    }
+-
+-    /// @notice Change or remove (zero) the recovery key.
+-    function setRecoveryKey(address aRecoveryKey) external onlyOwner {
+-        recoveryKey = aRecoveryKey;
+-        emit RecoveryKeySet(aRecoveryKey);
+     }
+
+     // ------------------------------------------------------------------ ERC-4337
+@@ -93,39 +48,7 @@
+         if (sig.length == 1 + SIG_LEN && uint8(sig[0]) == SIG_TYPE_SPHINCS) {
+             return _checkLeanSphincs(userOpHash, sig[1:]) ? SIG_VALIDATION_SUCCESS : SIG_VALIDATION_FAILED;
+         }
+-        if (sig.length == 66 && uint8(sig[0]) == SIG_TYPE_RECOVERY) {
+-            address rk = recoveryKey;
+-            (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecover(userOpHash, sig[1:]);
+-            if (rk == address(0) || err != ECDSA.RecoverError.NoError || signer != rk) return SIG_VALIDATION_FAILED;
+-            recoveryKey = address(0);
+-            emit RecoveryKeyUsed(rk);
+-            return SIG_VALIDATION_SUCCESS;
+-        }
+         return SIG_VALIDATION_FAILED;
+-    }
+-
+-    // ------------------------------------------------------------------ EIP-8141 frame transactions
+-
+-    function _verifyFrame() internal override {
+-        if (FrameOps.findClaim(frameVerifyHelper, proofVerifier, owner(), FrameOps.LEANSPHINCS_DATA_LENGTH)) {
+-            FrameOps.approve(frameVerifyHelper);
+-        }
+-        address rk = recoveryKey;
+-        require(rk != address(0), InvalidProof());
+-        FrameOps.Action memory a = FrameOps.nextAction(frameVerifyHelper);
+-        require(FrameOps.isPlainSelfCall(a, RECOVERY_EXECUTION_GAS, 0) && a.data.length == 36, NoRecoveryFrame());
+-        bytes memory d = a.data;
+-        uint256 w0;
+-        uint256 w1;
+-        assembly ("memory-safe") {
+-            w0 := mload(add(d, 0x20))
+-            w1 := mload(add(d, 0x24))
+-        }
+-        require(bytes4(bytes32(w0)) == this.setRecoveryKey.selector && w1 >> 160 == 0 && address(uint160(w1)) != rk,
+-            NoRecoveryFrame());
+-        require(FrameOps.findClaim(frameVerifyHelper, ecdsaVerifier, bytes32(uint256(uint160(rk))),
+-            FrameOps.SECP256K1_DATA_LENGTH), InvalidProof());
+-        FrameOps.approve(frameVerifyHelper);
+     }
+
+     // ------------------------------------------------------------------ EIP-1271
+--- a/src/SimpleSphincsAccountFactory.sol
++++ b/src/SimpleSphincsAccountFactory.sol
+@@ -7,47 +7,55 @@
+ import "account-abstraction/interfaces/ISenderCreator.sol";
+ import "./SimpleSphincsAccount.sol";
+
+-/**
+- * Factory for SimpleSphincsAccount, with the same two deployment paths as
+- * LeanSphincsFrameAccountFactory: a UserOperation's initCode (SenderCreator) or an EIP-8141 deploy
+- * frame (ENTRY_POINT). The address commits to the leanSPHINCS key, the recovery key and the salt.
+- */
++/// @notice Predict and create the EthLabs proxy through EntryPoint's SenderCreator.
+ contract SimpleSphincsAccountFactory {
+     SimpleSphincsAccount public immutable accountImplementation;
+     ISenderCreator public immutable senderCreator;
+
++    error RecoveryDisabled();
+     error NotSenderCreator(address msgSender, address entity, address senderCreator);
+
+-    constructor(IEntryPoint _entryPoint, address frameHelper, address proofVerifier, address ecdsaVerifier) {
+-        accountImplementation = new SimpleSphincsAccount(_entryPoint, frameHelper, proofVerifier, ecdsaVerifier);
++    constructor(IEntryPoint _entryPoint, address frameHelper, address proofVerifier) {
++        accountImplementation = new SimpleSphincsAccount(_entryPoint, frameHelper, proofVerifier);
+         senderCreator = _entryPoint.senderCreator();
+     }
+
+-    function createAccount(bytes32 publicKey, address recoveryKey, uint256 salt)
++    /// @notice Deploy the deterministic account or return the existing proxy.
++    /// @param publicKey Padded public seed.
++    /// @param publicRoot Padded public root.
++    /// @param recoveryKey Must be zero.
++    /// @param salt CREATE2 salt.
++    /// @return ret Address of the account proxy.
++    function createAccount(bytes32 publicKey, bytes32 publicRoot, address recoveryKey, uint256 salt)
+         public returns (SimpleSphincsAccount ret)
+     {
+-        if (msg.sender != FrameOps.ENTRY_POINT) {
+-            require(msg.sender == address(senderCreator),
+-                NotSenderCreator(msg.sender, address(this), address(senderCreator)));
+-            address addr = getAddress(publicKey, recoveryKey, salt);
+-            if (addr.code.length > 0) return SimpleSphincsAccount(payable(addr));
+-        }
++        require(msg.sender == address(senderCreator),
++            NotSenderCreator(msg.sender, address(this), address(senderCreator)));
++        address addr = getAddress(publicKey, publicRoot, recoveryKey, salt);
++        if (addr.code.length > 0) return SimpleSphincsAccount(payable(addr));
+         ret = SimpleSphincsAccount(payable(new ERC1967Proxy{salt: bytes32(salt)}(
+-            address(accountImplementation), _initCall(publicKey, recoveryKey)
++            address(accountImplementation), _initCall(publicKey, publicRoot, recoveryKey)
+         )));
+     }
+
+-    /// The counterfactual address. Reverts for a key the account refuses.
+-    function getAddress(bytes32 publicKey, address recoveryKey, uint256 salt) public view returns (address) {
++    /// @notice Return the counterfactual address for the proxy.
++    /// @param publicKey Padded public seed.
++    /// @param publicRoot Padded public root.
++    /// @param recoveryKey Must be zero.
++    /// @param salt CREATE2 salt.
++    /// @return account Predicted proxy address.
++    function getAddress(bytes32 publicKey, bytes32 publicRoot, address recoveryKey, uint256 salt) public view returns (address account) {
++        require(recoveryKey == address(0), RecoveryDisabled());
++        require(uint112(uint256(publicKey)) == 0 && uint112(uint256(publicRoot)) == 0, LeanSphincsSimpleAccount.KeyPadding());
+         require(publicKey != 0, LeanSphincsSimpleAccount.ZeroPublicKey());
+         require(uint256(publicKey) >> 160 != 0, LeanSphincsFrameAccount.AddressLikeKey());
+         return Create2.computeAddress(bytes32(salt), keccak256(abi.encodePacked(
+             type(ERC1967Proxy).creationCode,
+-            abi.encode(address(accountImplementation), _initCall(publicKey, recoveryKey))
++            abi.encode(address(accountImplementation), _initCall(publicKey, publicRoot, recoveryKey))
+         )));
+     }
+
+-    function _initCall(bytes32 publicKey, address recoveryKey) internal pure returns (bytes memory) {
+-        return abi.encodeWithSignature("initialize(bytes32,address)", publicKey, recoveryKey);
++    function _initCall(bytes32 publicKey, bytes32 publicRoot, address recoveryKey) internal pure returns (bytes memory) {
++        return abi.encodeWithSignature("initialize(bytes32,bytes32,address)", publicKey, publicRoot, recoveryKey);
+     }
+ }
