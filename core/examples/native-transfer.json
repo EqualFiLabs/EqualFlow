@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "snapshot": {
+    "chain_id": "8453",
+    "block_number": "12345678",
+    "block_hash": "0x1111111111111111111111111111111111111111111111111111111111111111",
+    "entry_point": {
+      "version": "0.8",
+      "address": "0x4337084d9e255ff0702461cf8895ce9e3b5ff108"
+    },
+    "sender": "0x1111111111111111111111111111111111111111",
+    "nonce": "0",
+    "deployment": {
+      "state": "counterfactual",
+      "factory": "0x4444444444444444444444444444444444444444",
+      "factory_data": "0x1234"
+    },
+    "account": {
+      "execute": true,
+      "execute_batch": true
+    },
+    "proof": {
+      "kind": "lean_sphincs_5646",
+      "proof_bytes": 5646,
+      "tag": 0
+    },
+    "paymaster_and_data": "0x",
+    "allowances": []
+  },
+  "policy": {
+    "atomicity": "require_atomic",
+    "allow_exact_approval": false,
+    "max_user_operation_bytes": null
+  },
+  "intent": {
+    "kind": "native_transfer",
+    "recipient": "0x2222222222222222222222222222222222222222",
+    "amount": "1000000000000000"
+  }
+}

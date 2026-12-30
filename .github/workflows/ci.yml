@@ -5,6 +5,23 @@ on:
   pull_request:
 
 jobs:
+  core:
+    name: EqualFlow Core
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain and components
+        run: rustup toolchain install 1.96.0 --profile minimal --component clippy --component rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test offline planner
+        run: cargo test --workspace --locked
+
   contracts:
     name: Smart Contracts
     runs-on: ubuntu-latest
