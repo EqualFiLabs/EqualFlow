@@ -160,6 +160,27 @@ pub enum Effect {
         spender: Address,
         amount: Uint256,
     },
+    Receive {
+        token: Address,
+        recipient: Address,
+        minimum: Uint256,
+    },
+    Debit {
+        token: Address,
+        owner: Address,
+        amount: Uint256,
+    },
+    ShareLock {
+        token: Address,
+        owner: Address,
+        shares: Uint256,
+        release: bool,
+    },
+    LoanMaturity {
+        lender: Address,
+        loan_id: Uint256,
+        maturity: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +206,14 @@ pub struct PlanBody<I> {
     pub user_operation_limit_bytes: usize,
     pub steps: Vec<PlanStep>,
     pub allowance: Option<AllowanceImpact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_allowances: Vec<AllowanceImpact>,
+}
+
+impl<I> PlanBody<I> {
+    pub fn allowances(&self) -> impl Iterator<Item = &AllowanceImpact> {
+        self.allowance.iter().chain(&self.additional_allowances)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

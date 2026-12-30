@@ -145,16 +145,16 @@ pub(crate) fn encode_user_operation(
     encoded
 }
 
-fn push_address(encoded: &mut Vec<u8>, address: Address) {
+pub(crate) fn push_address(encoded: &mut Vec<u8>, address: Address) {
     encoded.extend([0; 12]);
     encoded.extend(address.as_bytes());
 }
 
-fn push_size(encoded: &mut Vec<u8>, value: usize) {
+pub(crate) fn push_size(encoded: &mut Vec<u8>, value: usize) {
     encoded.extend(Uint256::from(value as u64).to_be_bytes());
 }
 
-fn push_dynamic(encoded: &mut Vec<u8>, value: &[u8]) {
+pub(crate) fn push_dynamic(encoded: &mut Vec<u8>, value: &[u8]) {
     debug_assert_eq!(encoded.len() % WORD, 0);
     push_size(encoded, value.len());
     encoded.extend(value);

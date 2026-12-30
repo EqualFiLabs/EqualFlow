@@ -18,12 +18,12 @@ pub trait Adapter {
 }
 
 /// An adapter's ordered action calls and expected effects. Core may prepend
-/// one exact approval. It keeps the adapter's action calls in a single step.
+/// bounded approvals. It keeps the adapter's action calls in a single step.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     pub calls: Vec<Call>,
     pub expected_effects: Vec<Effect>,
-    pub allowance: Option<AllowanceRequirement>,
+    pub allowances: Vec<AllowanceRequirement>,
     pub requires_atomic: bool,
 }
 
@@ -102,7 +102,7 @@ impl Adapter for TransferAdapter {
         Ok(Candidate {
             calls: vec![call],
             expected_effects: vec![effect],
-            allowance: None,
+            allowances: vec![],
             requires_atomic: false,
         })
     }

@@ -23,6 +23,17 @@ impl Uint256 {
         Some(Self(word))
     }
 
+    pub fn checked_sub(self, other: Self) -> Option<Self> {
+        if self < other {
+            return None;
+        }
+        let difference =
+            (BigUint::from_bytes_be(&self.0) - BigUint::from_bytes_be(&other.0)).to_bytes_be();
+        let mut word = [0; 32];
+        word[32 - difference.len()..].copy_from_slice(&difference);
+        Some(Self(word))
+    }
+
     pub const fn to_be_bytes(self) -> [u8; 32] {
         self.0
     }

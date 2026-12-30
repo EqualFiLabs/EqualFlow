@@ -41,25 +41,26 @@ pub fn plan<A: Adapter>(
 
     let candidate = adapter.prepare(&request.intent, &request.snapshot)?;
     validate_candidate(&candidate, request.snapshot.sender)?;
-    let mut allowance = candidate
-        .allowance
-        .map(|requirement| {
+    let mut allowances = candidate
+        .allowances
+        .iter()
+        .map(|&requirement| {
             assess_allowance(
                 &request.snapshot,
                 requirement,
                 request.policy.allow_exact_approval,
             )
         })
-        .transpose()?;
-    let steps = if let Some(impact) = &mut allowance
-        && let Some(approval) = impact.proposed_approval
+        .collect::<Result<Vec<_>, _>>()?;
+    let steps = if allowances
+        .iter()
+        .any(|impact| impact.proposed_approval.is_some())
     {
         plan_approval_and_action(
             &request.snapshot,
             request.policy.atomicity,
             candidate,
-            impact,
-            approval,
+            &mut allowances,
             limit,
         )?
     } else {
@@ -71,13 +72,15 @@ pub fn plan<A: Adapter>(
         )]
     };
 
+    let mut allowance_iter = allowances.into_iter();
     let body = PlanBody {
         request,
         adapter: adapter.identity(),
         snapshot_provenance: SnapshotProvenance::CallerSupplied,
         user_operation_limit_bytes: limit,
         steps,
-        allowance,
+        allowance: allowance_iter.next(),
+        additional_allowances: allowance_iter.collect(),
     };
     let commitment = commitment(&body)?;
     Ok(Plan {
@@ -101,7 +104,7 @@ where
     Ok(())
 }
 
-fn validate_snapshot(snapshot: &Snapshot) -> Result<(), Error> {
+pub(crate) fn validate_snapshot(snapshot: &Snapshot) -> Result<(), Error> {
     if snapshot.chain_id == Uint256::ZERO
         || snapshot.block_hash == Bytes32::ZERO
         || snapshot.sender == Address::ZERO
@@ -201,7 +204,7 @@ fn validate_candidate(candidate: &Candidate, sender: Address) -> Result<(), Erro
             "adapter must describe its expected effects",
         ));
     }
-    let mut spends = candidate
+    let spends = candidate
         .expected_effects
         .iter()
         .filter_map(|effect| match *effect {
@@ -213,7 +216,7 @@ fn validate_candidate(candidate: &Candidate, sender: Address) -> Result<(), Erro
             } => Some((token, owner, spender, maximum)),
             _ => None,
         });
-    let required = candidate.allowance.map(|allowance| {
+    let required = candidate.allowances.iter().map(|allowance| {
         (
             allowance.token,
             sender,
@@ -221,10 +224,16 @@ fn validate_candidate(candidate: &Candidate, sender: Address) -> Result<(), Erro
             allowance.maximum,
         )
     });
-    if spends.next() != required || spends.next().is_some() {
+    let mut seen = BTreeSet::new();
+    if !spends.eq(required)
+        || !candidate
+            .allowances
+            .iter()
+            .all(|a| seen.insert((a.token, a.spender)))
+    {
         return Err(Error::new(
             ErrorCode::InvalidCandidate,
-            "spend effects must match the allowance requirement and snapshot sender",
+            "spend effects must match unique allowance requirements and the snapshot sender",
         ));
     }
     Ok(())
@@ -296,29 +305,35 @@ fn plan_approval_and_action(
     snapshot: &Snapshot,
     atomicity: AtomicityPolicy,
     candidate: Candidate,
-    allowance: &mut AllowanceImpact,
-    amount: Uint256,
+    allowances: &mut [AllowanceImpact],
     limit: usize,
 ) -> Result<Vec<PlanStep>, Error> {
-    let approval_call = Call {
-        target: allowance.token,
-        value: Uint256::ZERO,
-        data: address_amount_call(APPROVE, allowance.spender, amount),
-    };
-    let approval_effect = Effect::Approve {
-        token: allowance.token,
-        owner: snapshot.sender,
-        spender: allowance.spender,
-        amount,
-    };
+    let (approval_calls, mut approval_effects): (Vec<_>, Vec<_>) = allowances
+        .iter()
+        .filter_map(|allowance| {
+            let amount = allowance.proposed_approval?;
+            Some((
+                Call {
+                    target: allowance.token,
+                    value: Uint256::ZERO,
+                    data: address_amount_call(APPROVE, allowance.spender, amount),
+                },
+                Effect::Approve {
+                    token: allowance.token,
+                    owner: snapshot.sender,
+                    spender: allowance.spender,
+                    amount,
+                },
+            ))
+        })
+        .unzip();
 
-    let batch_calls = [std::slice::from_ref(&approval_call), &candidate.calls].concat();
+    let batch_calls = [&approval_calls[..], &candidate.calls].concat();
     let batch = measure_envelope(snapshot, &batch_calls, true, limit);
     let batch_error = match batch {
         Ok(envelope) => {
-            let mut effects = vec![approval_effect];
-            effects.extend(candidate.expected_effects);
-            return Ok(vec![initial_step(batch_calls, effects, envelope)]);
+            approval_effects.extend(candidate.expected_effects);
+            return Ok(vec![initial_step(batch_calls, approval_effects, envelope)]);
         }
         Err(error) => error,
     };
@@ -333,11 +348,21 @@ fn plan_approval_and_action(
         return Err(batch_error);
     }
 
-    let approval = measure_envelope(snapshot, std::slice::from_ref(&approval_call), true, limit)?;
-    let action = measure_envelope(snapshot, &candidate.calls, false, limit)?;
-    allowance.approval_can_remain_after_approval_step = true;
+    let approval =
+        measure_envelope(snapshot, &approval_calls, true, limit).map_err(|mut error| {
+            error.message = format!("approval step cannot be prepared ({})", error.message);
+            error
+        })?;
+    let action =
+        measure_envelope(snapshot, &candidate.calls, false, limit).map_err(|mut error| {
+            error.message = format!("dependent action cannot be prepared ({})", error.message);
+            error
+        })?;
+    for allowance in allowances {
+        allowance.approval_can_remain_after_approval_step = allowance.proposed_approval.is_some();
+    }
     Ok(vec![
-        initial_step(vec![approval_call], vec![approval_effect], approval),
+        initial_step(approval_calls, approval_effects, approval),
         PlanStep::RefreshRequired {
             id: 2,
             depends_on: 1,
