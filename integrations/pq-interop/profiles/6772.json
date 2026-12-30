@@ -1,0 +1,32 @@
+{
+  "entrypoint": {
+    "version": "0.8",
+    "releaseRevision": "4cbc06072cdc19fd60f285c5997f4f7f57a588de",
+    "genesisRevision": "4d999eae89e3e5e003c268a97bcb20ed5b5444de",
+    "address": "0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108",
+    "runtimeSha256": "64aa7af4e6c4bdce735ef7363537a6ab25278f7649b123cce4cfa78cbddcebee",
+    "senderCreator": "0x449ED7C3e6Fee6a97311d4b55475DF59C44AdD33",
+    "senderCreatorRuntimeSha256": "4253552d353bd532137870381f031921723b1dd68980f0c4995067930addeb32"
+  },
+  "leanVMRevision": "8a3bd77f86f4c149762d8a2c59465c0e4e5a0e5b",
+  "leanSphincsRevision": "27c690a43fef4df2077002ab50bbbd0fd5c79f49",
+  "ethlabsRevision": "d4d93bcfccb1dc2e85bbdd462ac960af2152e344",
+  "verifierSha256": "756e1eda78267330c10b4312d7d25c98352b8e0292a7e00ce87b10313330e708",
+  "publicKeyBytes": 40,
+  "proofBytes": 6772,
+  "messageBytes": 40,
+  "messageEncoding": "digest32 || 0x0000000000000000",
+  "signatureTag": "00",
+  "referenceVector": {
+    "seed": "0000000000000000000000000000000000000000000000000000000000000000",
+    "digest": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "publicKey": "7738fcd7f59fb18e3bbc9fd651c118d08f24fa60061fe4e5792cf79cf3fd4b17397b1206a7a180c2",
+    "proofSha256": "af9826940d77c39498751ebcf803eef9cbd344fc97bd040b4fa1d931df6e5341"
+  },
+  "solc": {
+    "release": "solc-linux-amd64-v0.8.39+commit.ce47f2c8",
+    "sha256": "b8b0642d46838575d3177628b685564b52f51f2aee546cb4dce781951d23c666"
+  },
+  "referenceRevision": "8cc0d76056d9a102bb08fd245d96bb08e77b3e0a",
+  "referenceSha256": "d6fab46e5a78d1fffe5c4c21644849a7136e82b73b13c361567d2594a171f27e"
+}

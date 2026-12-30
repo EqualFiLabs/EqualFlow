@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 
-//! Offline EqualFlow planning from block-pinned, caller-supplied data.
+//! EqualFlow planning and verified, locally scoped EVM execution.
 
 mod abi;
 mod adapters;
+#[cfg(unix)]
+pub mod execution;
 mod model;
 mod planner;
+pub mod statics;
 mod values;
 
 pub use adapters::{Adapter, Candidate, TransferAdapter, TransferIntent};

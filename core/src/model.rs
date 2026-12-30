@@ -81,19 +81,21 @@ pub enum ProofKind {
     LeanSphincs5646,
     #[serde(rename = "lean_sphincs_6772_model")]
     LeanSphincs6772Model,
+    #[serde(rename = "lean_sphincs_6772")]
+    LeanSphincs6772,
 }
 
 impl ProofKind {
     pub const fn tag(self) -> u8 {
         match self {
-            Self::LeanSphincs5646 | Self::LeanSphincs6772Model => 0,
+            Self::LeanSphincs5646 | Self::LeanSphincs6772Model | Self::LeanSphincs6772 => 0,
         }
     }
 
     pub const fn proof_bytes(self) -> u16 {
         match self {
             Self::LeanSphincs5646 => 5_646,
-            Self::LeanSphincs6772Model => 6_772,
+            Self::LeanSphincs6772Model | Self::LeanSphincs6772 => 6_772,
         }
     }
 }
@@ -158,6 +160,27 @@ pub enum Effect {
         spender: Address,
         amount: Uint256,
     },
+    Receive {
+        token: Address,
+        recipient: Address,
+        minimum: Uint256,
+    },
+    Debit {
+        token: Address,
+        owner: Address,
+        amount: Uint256,
+    },
+    ShareLock {
+        token: Address,
+        owner: Address,
+        shares: Uint256,
+        release: bool,
+    },
+    LoanMaturity {
+        lender: Address,
+        loan_id: Uint256,
+        maturity: u64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +206,14 @@ pub struct PlanBody<I> {
     pub user_operation_limit_bytes: usize,
     pub steps: Vec<PlanStep>,
     pub allowance: Option<AllowanceImpact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_allowances: Vec<AllowanceImpact>,
+}
+
+impl<I> PlanBody<I> {
+    pub fn allowances(&self) -> impl Iterator<Item = &AllowanceImpact> {
+        self.allowance.iter().chain(&self.additional_allowances)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +295,16 @@ pub enum ErrorCode {
     OperationTooLarge,
     Serialization,
     InconsistentPlan,
+    UnsupportedExecution,
+    AccountIdentity,
+    ExecutionPolicy,
+    InvalidAuthorization,
+    Simulation,
+    Signing,
+    Journal,
+    ReservationConflict,
+    Submission,
+    Settlement,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

@@ -26,7 +26,7 @@ Version 1 uses `schema_version`, `snapshot`, `policy` and `intent`.
 
 ## Read a plan
 
-The prepared envelope includes the account calldata, optional initialization bytes and ABI size. Size comes from encoding one complete EntryPoint v0.8 `PackedUserOperation` tuple, including the outer offset, all fixed-width gas slots, all dynamic lengths and padding, packed paymaster bytes and the full tagged signature-sized placeholder. Gas fields use zero bytes for sizing. The 5,646-byte proof profile and 6,772-byte modeled proof profile both use a one-byte zero tag. Plan evidence covers offline byte size. Gas, current account state, token return behavior, economic effects and bundler admission require execution-stage validation.
+The prepared envelope includes the account calldata, optional initialization bytes and ABI size. Size comes from encoding one complete EntryPoint v0.8 `PackedUserOperation` tuple, including the outer offset, all fixed-width gas slots, all dynamic lengths and padding, packed paymaster bytes and the full tagged signature-sized placeholder. Gas fields use zero bytes for sizing. The 5,646-byte proof profile, 6,772-byte sizing model, and separately qualified 6,772-byte release all use a one-byte zero tag. Plan evidence covers offline byte size. Gas, current account state, token return behavior, economic effects and bundler admission require execution-stage validation.
 
 A planned step contains the envelope for review. A `refresh_required` step describes its prerequisite, calls, expected effects and modeled repeat size. After confirming the prerequisite, refresh the block-pinned facts and replan the dependent action. Account batch support declares EVM rollback when a subcall reverts. Token return values and resulting allowances require separate verification.
 
@@ -51,3 +51,70 @@ cargo test --workspace --locked
 ```
 
 The byte-for-byte fixtures in `tests/fixtures` were generated with `cast calldata` for the account wrappers and `cast abi-encode` for the packed tuple. Tests use the frozen fixtures and the offline CLI directly.
+
+## Execute on the local v0.8 fixture
+
+The Unix Rust library exposes `execution::Executor` and the `V08` backend for
+self-funded native transfers, exact ERC-20 transfers of explicitly enabled
+tokens, and owner rotation. The CLI remains an offline planner. The library
+accepts a trusted transport, independently approved review, release manifest,
+and signer. The release pairs the deployed account with one proof width. The
+qualified `lean_sphincs_6772` release has a distinct identity from the offline
+`lean_sphincs_6772_model` sizing profile.
+
+1. Open the existing `Journal`, or explicitly create a private ledger for
+   fresh custody. Enroll each key with an authoritative count of previous
+   requests. Restore the latest ledger together with recovered key material.
+2. Recover using the original public key and CREATE2 salt. Core recomputes
+   the counterfactual proxy address and compares it with the factory. For an
+   existing account, it verifies the runtime, implementation, verifier, and
+   current owner. A rotated key still uses the original recovery descriptor.
+3. Prepare a transfer from a rebuilt plan, or prepare a rotation to a specific
+   public key. Review the exact operation, expected effect, validity window,
+   and fee and total exposure caps. Return the review digest only after the
+   independent approval decision. Core checks the exact call and EIP-712
+   digest against EntryPoint and re-simulates current state before signing.
+4. Request a signature, then submit and reconcile by the journal operation
+   identifier. The EntryPoint digest is the separate operation hash. Signing
+   requests are counted before any signer call. A lost response requires a
+   lookup of the original proof via `recover_signing`. An uncertain send
+   requires a canonical event, bundler lookup and current nonce check before
+   Core can replay the same persisted bytes. Confirmation requires matching
+   identity, canonical receipt, execution result, and effect evidence.
+
+Each qualified profile uses its own full-length, all-nonzero dummy proof
+with a zero tag. The local backend adds 4,000 gas to each quote and up to
+140,000 further verification gas within the 499,999 verification ceiling.
+The dummy can exit early. The fixture records the measured verifier and
+account validation gas for each proof width. Native effects use the exact
+value-bearing execution frame. ERC-20 effects also require an explicit ABI `true` return, the exact token event and matching balance deltas across the inclusion
+block. Additional transfers involving those token balances in the same block
+can make settlement disputed.
+
+Trusted custody must keep one authoritative journal for each key across all
+writers and devices. The ledger assumes a private local filesystem supporting
+exclusive POSIX locks, atomic rename and file/directory sync. Its checksum
+checks accidental corruption. Restoring stale copies, relying on a second
+ledger for the same key or signing outside the tracked custody host can lose
+request accounting. Keep separate seeds for separate proof profiles. The
+standard request ceilings are 340,000 for 5,646 bytes and 130,687 for 6,772
+bytes. Ambiguous and invalid signing responses consume requests.
+
+The trusted approval window prevents Core from signing or resending after
+expiry. The account does not enforce that window onchain, so a previously
+submitted operation may settle later. Pending, disputed, conflicting and
+reorganized steps hold the account's next signing reservation. Core v0.8
+execution accepts a disposable chain ID and requires a genesis pin, canonical
+block reads, Geth `eth_simulateV1` and `callTracer`, and validating Rundler.
+The fixture uses loopback ports, local-only seeds, and disposable journals.
+
+See the pinned [interop fixture](../integrations/pq-interop/README.md) for
+setup, profile pins, and exact reproduction commands.
+
+
+## Statics
+
+The Rust library supports compact Statics actions, reviewed preset and inline
+routes, bounded approvals, USDG credit and settlement checks. See the
+[Statics integration guide](../docs/core/statics.md) for pinned sources,
+reproduction commands and the 16-constituent envelope limits.

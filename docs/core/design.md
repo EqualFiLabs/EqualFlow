@@ -38,10 +38,10 @@ flowchart LR
 3. Model account capabilities per release. Never assume a factory, verifier,
    key format or signature size can be exchanged on an existing account.
 4. Reuse the interoperability harness as a source of execution fixtures.
-   Its v0.8 profile uses a 5,646-byte proof plus a one-byte tag. A 6,772-byte
-   proof with a one-byte tag is a sizing model until independently qualified.
-   Neither establishes hosted bundler acceptance. Keep application profiles
-   and experimental profiles separate.
+   Its v0.8 profile uses a 5,646-byte proof plus a one-byte tag. The 6,772-byte sizing model stays separate from the local release with a
+   separately qualified 6,772-byte proof and one-byte tag. Both release
+   profiles use pinned Geth and validating Rundler. Hosted admission needs
+   its own qualification.
 
 ## Components and interfaces
 
@@ -155,7 +155,9 @@ ABI-encoded routes with an empty route array. Keep the actual paths for
 review. Bind limits separately. For direct mint the Diamond spends constituents.
 For zap purchases the zap spends USDG. For zap sales it spends unlocked
 basket shares and needs distributor authorization. Check actual spender and
-allowance for each credit or router action independently.
+allowance for each credit or router action independently. Use
+[the Statics integration guide](statics.md) for the market and snapshot
+boundary, SDK vectors, fork settlement and envelope breakdown.
 
 **DMM.** Consult vault readiness and simulate before proposing an advance.
 An elapsed trading window can change a buy into a buyback with the same

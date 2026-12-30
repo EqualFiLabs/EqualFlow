@@ -7,7 +7,7 @@ use lean_sphincs::{
 use zeroize::Zeroizing;
 
 const DIGEST_BYTES: usize = 32;
-const _: () = assert!(MESSAGE_LEN == 36 && PUB_KEY_SIZE == 36 && SIG_SIZE == 5646);
+const _: () = assert!(matches!((MESSAGE_LEN, PUB_KEY_SIZE, SIG_SIZE), (36, 36, 5646) | (40, 40, 6772)));
 
 fn digest_message(digest: &[u8; DIGEST_BYTES]) -> Message {
     let mut message = [0; MESSAGE_LEN];
@@ -73,11 +73,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preserves_digest_order_and_appends_four_zero_bytes() {
+    fn preserves_digest_order_and_zero_pads_to_profile_message_width() {
         let digest = std::array::from_fn(|i| (i + 1) as u8);
         assert_eq!(
             digest_message(&digest),
-            [digest.as_slice(), &[0; 4]].concat().as_slice()
+            [digest.as_slice(), &[0; MESSAGE_LEN - DIGEST_BYTES]].concat().as_slice()
         );
     }
 }

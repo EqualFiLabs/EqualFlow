@@ -332,11 +332,11 @@ impl Adapter for SpendingAdapter {
                 spender: intent.spender,
                 maximum: intent.amount,
             }],
-            allowance: Some(AllowanceRequirement {
+            allowances: vec![AllowanceRequirement {
                 token: intent.token,
                 spender: intent.spender,
                 maximum: intent.amount,
-            }),
+            }],
             requires_atomic: intent.require_atomic,
         })
     }
@@ -536,7 +536,7 @@ fn rejects_missing_contradictory_or_undeclared_candidate_effects() {
     let original = SpendingAdapter
         .prepare(&request.intent, &request.snapshot)
         .unwrap();
-    let allowance = original.allowance.unwrap();
+    let allowance = original.allowances[0];
     let unrelated = Address::new([0x99; 20]);
 
     let mut empty = original.clone();
@@ -549,12 +549,20 @@ fn rejects_missing_contradictory_or_undeclared_candidate_effects() {
         amount: request.intent.amount,
     }];
     let mut undeclared_spend = original.clone();
-    undeclared_spend.allowance = None;
+    undeclared_spend.allowances.clear();
     let mut duplicate_spend = original.clone();
     duplicate_spend
         .expected_effects
         .push(original.expected_effects[0].clone());
-    for candidate in [empty, unstated_spend, undeclared_spend, duplicate_spend] {
+    let mut duplicate_requirement = duplicate_spend.clone();
+    duplicate_requirement.allowances.push(allowance);
+    for candidate in [
+        empty,
+        unstated_spend,
+        undeclared_spend,
+        duplicate_spend,
+        duplicate_requirement,
+    ] {
         assert_eq!(
             plan(&CandidateAdapter(candidate), request.clone())
                 .unwrap_err()

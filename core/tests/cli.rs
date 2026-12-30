@@ -56,7 +56,8 @@ fn capabilities_pin_schema_limits_and_proof_profiles() {
         value["proof_profiles"],
         json!([
             { "kind": "lean_sphincs_5646", "proof_bytes": 5646, "tag_bytes": 1, "tag": 0 },
-            { "kind": "lean_sphincs_6772_model", "proof_bytes": 6772, "tag_bytes": 1, "tag": 0 }
+            { "kind": "lean_sphincs_6772_model", "proof_bytes": 6772, "tag_bytes": 1, "tag": 0 },
+            { "kind": "lean_sphincs_6772", "proof_bytes": 6772, "tag_bytes": 1, "tag": 0 }
         ])
     );
 }
