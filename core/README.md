@@ -110,3 +110,11 @@ The fixture uses loopback ports, local-only seeds, and disposable journals.
 
 See the pinned [interop fixture](../integrations/pq-interop/README.md) for
 setup, profile pins, and exact reproduction commands.
+
+
+## Statics
+
+The Rust library supports compact Statics actions, reviewed preset and inline
+routes, bounded approvals, USDG credit and settlement checks. See the
+[Statics integration guide](../docs/core/statics.md) for pinned sources,
+reproduction commands and the 16-constituent envelope limits.

@@ -155,7 +155,9 @@ ABI-encoded routes with an empty route array. Keep the actual paths for
 review. Bind limits separately. For direct mint the Diamond spends constituents.
 For zap purchases the zap spends USDG. For zap sales it spends unlocked
 basket shares and needs distributor authorization. Check actual spender and
-allowance for each credit or router action independently.
+allowance for each credit or router action independently. Use
+[the Statics integration guide](statics.md) for the market and snapshot
+boundary, SDK vectors, fork settlement and envelope breakdown.
 
 **DMM.** Consult vault readiness and simulate before proposing an advance.
 An elapsed trading window can change a buy into a buyback with the same

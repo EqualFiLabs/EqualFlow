@@ -2,6 +2,7 @@
 name = "equalflow-core"
 version = "0.1.0"
 edition = "2024"
+default-run = "equalflow"
 rust-version = "1.96"
 license = "MIT"
 publish = false
@@ -23,3 +24,12 @@ sha3 = "0.10"
 
 [dev-dependencies]
 zeroize = "1"
+
+[features]
+statics-fork = []
+
+[[bin]]
+name = "statics-fork-bridge"
+path = "tests/fixtures/statics/bridge.rs"
+required-features = ["statics-fork"]
+test = false

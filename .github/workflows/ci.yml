@@ -15,10 +15,25 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install pinned Rust toolchain and components
         run: rustup toolchain install 1.96.0 --profile minimal --component clippy --component rustfmt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.0'
+      - uses: actions/checkout@v4
+        with:
+          repository: EqualFiLabs/statics-sdk
+          ref: 20f9624be4f4db45adf1b201269604fc406ec99b
+          path: core/target/statics-m3/sdk
+          persist-credentials: false
+      - name: Reproduce the pinned Statics SDK vectors
+        run: |
+          npm --prefix target/statics-m3/sdk ci --ignore-scripts
+          npm --prefix target/statics-m3/sdk run build
+          node ../scripts/statics-vectors.mjs target/statics-m3/sdk target/statics-m3/ci-vectors.json
+          cmp tests/fixtures/statics/vectors.json target/statics-m3/ci-vectors.json
       - name: Check formatting
         run: cargo fmt --all -- --check
-      - name: Lint
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Lint library and optional fork harness
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - name: Test planner and execution state machine
         run: cargo test --workspace --locked
 
