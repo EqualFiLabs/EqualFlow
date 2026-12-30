@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""Exercise a pinned EqualFlow Core profile with disposable Geth and stock Rundler."""
+
+import argparse
+import json
+from pathlib import Path
+import runpy
+from secrets import token_bytes
+import subprocess
+from tempfile import TemporaryDirectory, mkdtemp
+
+from pq_common import ROOT, check, encode, mined_receipt, output
+from pq_interop_build import PROJECT, build_contracts, build_signer, trailer
+from pq_interop_geth import CHAIN_ID, geth_chain
+from rundler_local import stock_rundler
+
+interop = runpy.run_path(str(ROOT / "scripts/pq-interop"))
+
+
+def loopback_port(container, port):
+    address = output(["docker", "port", container, f"{port}/tcp"])
+    host, separator, value = address.partition(":")
+    check(host == "127.0.0.1" and separator and value.isdecimal(), "expected loopback RPC mapping")
+    return int(value)
+
+
+def runtime_identity(rpc, address, artifact=None):
+    code = rpc("eth_getCode", address, "latest")
+    trailer(code)
+    if artifact:
+        deployed = json.loads(artifact.read_text())["deployedBytecode"]
+        actual = bytearray.fromhex(code[2:])
+        expected = bytes.fromhex(deployed["object"][2:])
+        check(len(actual) == len(expected), "runtime size differs from reproduced artifact")
+        for locations in deployed.get("immutableReferences", {}).values():
+            for region in locations:
+                offset, end = region["start"], region["start"] + region["length"]
+                actual[offset:end] = expected[offset:end]
+        check(actual == expected, "deployed code differs outside the compiler-declared immutable slots")
+    return {"address": address, "runtime_keccak": output(["cast", "keccak", code])}
+
+
+def send(rpc, deployer, message):
+    tx = rpc("eth_sendTransaction", {"from": deployer, **message})
+    check(mined_receipt(rpc, tx)["status"] == "0x1", "fixture setup transaction reverted")
+
+
+def exercise(profile, work, signer_path, artifacts, node, rpc, deployer, directory):
+    deploy, view = interop["deploy"], interop["view"]
+    profile_id = profile["proofBytes"]
+    spec = profile["entrypoint"]
+    ep = spec["address"]
+    verifier, _ = deploy(rpc, deployer, artifacts, "LeanSphincs")
+    frame, _ = deploy(rpc, deployer, artifacts, "FrameOps")
+    factory, _ = deploy(rpc, deployer, artifacts, "SimpleSphincsAccountFactory",
+                        output(["cast", "abi-encode", "f(address,address,address)", ep, frame, verifier]))
+    implementation = "0x" + view(rpc, factory, "accountImplementation()")[-40:]
+    check(trailer(rpc("eth_getCode", implementation, "latest")) == artifacts["SimpleSphincsAccount"][1],
+          "factory deployed an unexpected account implementation")
+    token, _ = deploy(rpc, deployer, artifacts, "CoreExecutionToken")
+    receiver, _ = deploy(rpc, deployer, artifacts, "CoreExecutionReceiver")
+    interop["check_vector"](profile, interop["Signer"](signer_path), rpc, verifier)
+    proxy = json.loads((work / "out/ERC1967Proxy.sol/ERC1967Proxy.json").read_text())
+    proxy_creation, proxy_runtime = proxy["bytecode"]["object"], proxy["deployedBytecode"]["object"]
+    trailer(proxy_runtime)
+    manifest = {
+        "id": f"ethlabs-{profile_id}-v08-local-v1",
+        "chain_id": str(CHAIN_ID),
+        "genesis": rpc("eth_getBlockByNumber", "0x0", False)["hash"],
+        "profile": f"lean_sphincs_{profile_id}",
+        "entry_point": runtime_identity(rpc, ep),
+        "sender_creator": runtime_identity(rpc, spec["senderCreator"]),
+        "factory": runtime_identity(rpc, factory, work / "out/SimpleSphincsAccountFactory.sol/SimpleSphincsAccountFactory.json"),
+        "implementation": runtime_identity(rpc, implementation, work / "out/SimpleSphincsAccount.sol/SimpleSphincsAccount.json"),
+        "verifier": runtime_identity(rpc, verifier, work / "out/LeanSphincs.sol/LeanSphincs.json"),
+        "proxy_runtime_keccak": output(["cast", "keccak", proxy_runtime]),
+        "proxy_creation_code": proxy_creation,
+    }
+    seed, next_seed = token_bytes(32), token_bytes(32)
+    key, _ = interop["Signer"](signer_path).run("keygen", seed)
+    sender = "0x" + view(rpc, factory, "getAddress(bytes32,bytes32,address,uint256)",
+                          *interop["key_words"](key), interop["ZERO"], 0)[-40:]
+    check(rpc("eth_getCode", sender, "latest") == "0x", "expected counterfactual account")
+    send(rpc, deployer, {"to": sender, "value": hex(2 * 10**18)})
+    send(rpc, deployer, {"to": token, "data": encode("mint(address,uint256)", sender, 2 * 10**15)})
+    recipient = "0x" + token_bytes(20).hex()
+    fixture = {
+        "chain_port": loopback_port(node, 8545), "bundler_port": loopback_port(node, 4337),
+        "signer": str(signer_path), "journal": str(directory / "journal"),
+        "manifest": manifest, "recovery": {"initial_key": "0x" + key.hex(), "salt": "0"},
+        "recipient": recipient, "token": runtime_identity(rpc, token, work / "out/CoreExecutionFixtures.sol/CoreExecutionToken.json"),
+        "receiver": receiver, "deployer": deployer,
+    }
+    command = ["cargo", "run", "--quiet", "--locked", "--example", "local-execution"]
+    payload = json.dumps(fixture).encode() + b"\n" + seed + next_seed
+    completed = subprocess.run(command, cwd=ROOT / "core", input=payload, stdout=subprocess.PIPE, check=True, timeout=300)
+    report = json.loads(completed.stdout)
+    check(int(rpc("eth_getBalance", recipient, "latest"), 16) == 2 * 10**15, "native recipient balance disagrees")
+    check(int(rpc("eth_getBalance", receiver, "latest"), 16) == 0, "failed operation transferred value")
+    check(int(view(rpc, token, "balanceOf(address)", recipient), 16) == 10**15, "token recipient balance disagrees")
+    check(int(view(rpc, token, "balanceOf(address)", sender), 16) == 10**15, "token sender balance disagrees")
+    expected_sizes = {5646: (6432, 6272), 6772: (7552, 7392)}
+    check(tuple(step["packedBytes"] for step in report["operations"][:2]) == expected_sizes[profile_id],
+          "unexpected first/repeat packed size for the qualified profile")
+    for step in report["operations"]:
+        tx_hash = step["settlement"]["transaction_hash"]
+        validation = interop["measured_validation"](rpc, tx_hash, sender, spec["senderCreator"], verifier)
+        consumed = validation["creationGas"] + validation["accountValidationGas"]
+        check(consumed < step["signedGas"]["verification"], "validation exceeds the signed verification limit")
+        check((validation["creationGas"] > 0) == (step["nonce"] == 0), "unexpected account creation trace")
+        step["measuredValidation"] = validation
+    report.update({"profile": profile_id, "referenceVector": "passed", "manifest": manifest})
+    (work / "core-report.json").write_text(json.dumps(report, indent=2) + "\n")
+    for operation in report["operations"]:
+        print(f"{profile_id} nonce {operation['nonce']} {operation['phase']}: {operation['packedBytes']} packed bytes, "
+              f"{operation['settlement']['actual_gas_used']} gas, {operation['signingRequests']} signing request", flush=True)
+    print(f"Core and stock Rundler passed for {profile_id}. Report {work.relative_to(ROOT)}/core-report.json", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--profile", choices=("5646", "6772"), required=True)
+    args = parser.parse_args()
+    profile = interop["read_profile"](args.profile)
+    out = PROJECT / "out"
+    out.mkdir(exist_ok=True)
+    work = Path(mkdtemp(prefix=f"core-{args.profile}-", dir=out))
+    print(f"Core {args.profile} build directory {work.relative_to(ROOT)}", flush=True)
+    signer_path = build_signer(profile)
+    artifacts = build_contracts(profile, work, core_execution=True)
+    with TemporaryDirectory(prefix="equalflow-core-execution-") as disposable:
+        root = Path(disposable)
+        chain_dir, bundler_dir = root / "geth", root / "rundler"
+        for directory in (chain_dir, bundler_dir):
+            directory.mkdir(mode=0o700)
+        spec = profile["entrypoint"]
+        with geth_chain(chain_dir, spec) as (node, rpc, deployer):
+            with stock_rundler(bundler_dir, node, rpc, "v0.8", spec["address"], fund_from=deployer):
+                exercise(profile, work, signer_path, artifacts, node, rpc, deployer, root)
+
+
+if __name__ == "__main__":
+    main()

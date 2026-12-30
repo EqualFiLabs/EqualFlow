@@ -38,10 +38,10 @@ flowchart LR
 3. Model account capabilities per release. Never assume a factory, verifier,
    key format or signature size can be exchanged on an existing account.
 4. Reuse the interoperability harness as a source of execution fixtures.
-   Its v0.8 profile uses a 5,646-byte proof plus a one-byte tag. A 6,772-byte
-   proof with a one-byte tag is a sizing model until independently qualified.
-   Neither establishes hosted bundler acceptance. Keep application profiles
-   and experimental profiles separate.
+   Its v0.8 profile uses a 5,646-byte proof plus a one-byte tag. The 6,772-byte sizing model stays separate from the local release with a
+   separately qualified 6,772-byte proof and one-byte tag. Both release
+   profiles use pinned Geth and validating Rundler. Hosted admission needs
+   its own qualification.
 
 ## Components and interfaces
 

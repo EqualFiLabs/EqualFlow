@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+/// @notice Disposable receiver that lets the fixture change execution state after simulation.
+contract CoreExecutionReceiver {
+    address private immutable _controller = msg.sender;
+    bool private _open = true;
+
+    event AcceptanceChanged(bool open);
+
+    /// @notice Toggle receipt of native transfers.
+    /// @param open Whether native transfers should succeed.
+    function setOpen(bool open) external {
+        require(msg.sender == _controller, "only fixture controller");
+        _open = open;
+        emit AcceptanceChanged(open);
+    }
+
+    receive() external payable {
+        require(_open, "fixture receiver closed");
+    }
+}
+
+/// @notice Minimal exact-transfer token for a disposable integration test.
+contract CoreExecutionToken {
+    address private immutable _controller = msg.sender;
+    mapping(address => uint256) public balanceOf;
+    event Transfer(address indexed from, address indexed to, uint256 amount);
+
+    /// @notice Fund a disposable account for integration tests.
+    /// @param recipient Account receiving fixture tokens.
+    /// @param amount Fixture token units.
+    function mint(address recipient, uint256 amount) external {
+        require(msg.sender == _controller, "only fixture controller");
+        balanceOf[recipient] += amount;
+        emit Transfer(address(0), recipient, amount);
+    }
+
+    /// @notice Transfer an exact amount of fixture tokens.
+    /// @param recipient Account receiving fixture tokens.
+    /// @param amount Fixture token units.
+    /// @return transferred Whether the amount was transferred.
+    function transfer(address recipient, uint256 amount) external returns (bool transferred) {
+        if (recipient == address(0xdead)) return false;
+        balanceOf[msg.sender] -= amount;
+        balanceOf[recipient] += amount;
+        emit Transfer(msg.sender, recipient, amount);
+        return true;
+    }
+}

@@ -63,8 +63,9 @@ class Signer:
 
 
 def key_words(key):
-    check(len(key) == 36, "invalid public-key length")
-    return tuple("0x" + part.hex().ljust(64, "0") for part in (key[:18], key[18:]))
+    check(len(key) in (36, 40), "invalid public-key length")
+    width = len(key) // 2
+    return tuple("0x" + part.hex().ljust(64, "0") for part in (key[:width], key[width:]))
 
 
 def verify_solidity(rpc, verifier, public_key, digest, proof):
@@ -88,7 +89,7 @@ def check_vector(profile, signer, rpc, verifier):
     wrong_key = bytes([public_key[0] ^ 1]) + public_key[1:]
     check(signer.run("verify", wrong_key + digest + proof)[0] == b"\x00"
           and not verify_solidity(rpc, verifier, wrong_key, digest, proof), "reference vector wrong key accepted")
-    check(not verify_solidity(rpc, verifier, public_key, digest, proof.ljust(7740, b"\x00")),
+    check(not verify_solidity(rpc, verifier, public_key, digest, proof + bytes(7740 - len(proof))),
           "verifier accepted the original proof length")
     print("Reference vector matched in Rust and Solidity.", flush=True)
 

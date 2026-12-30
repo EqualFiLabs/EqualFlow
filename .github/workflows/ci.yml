@@ -19,8 +19,30 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test offline planner
+      - name: Test planner and execution state machine
         run: cargo test --workspace --locked
+
+  core-execution:
+    name: EqualFlow Core v0.8 (${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [5646, 6772]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.9.0
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.96.0 --profile minimal
+      - name: Prepare pinned account sources
+        run: |
+          git submodule update --init --depth 1 -- integrations/ethlabs/pqai
+          git -C integrations/ethlabs/pqai submodule update --init --depth 1 -- lib/account-abstraction lib/openzeppelin-contracts
+      - name: Exercise Core with pinned Geth and stock validating Rundler
+        run: make core-execution CORE_PROFILE=${{ matrix.profile }}
 
   contracts:
     name: Smart Contracts

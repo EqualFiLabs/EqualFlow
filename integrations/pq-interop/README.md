@@ -32,3 +32,44 @@ The signed first and repeat operations must measure 6,432 and 6,272 packed ABI b
 The report includes local key generation and signing elapsed time, the raw and tagged signature lengths, packed UserOperation size, account creation and verifier gas, operation gas, and bundle gas. Compilation uses solc 0.8.39, Prague, optimizer runs 200, via IR, and IPFS/CBOR metadata. The build directory retains the source inputs, pinned compiler, Standard JSON, and artifacts. Before any local transaction, replay must reproduce creation code, runtime code and metadata from that input, and the expected metadata trailer must be present.
 
 The profile is experimental. These results cover local admission and settlement against the pinned stock bundler. Hosted provider admission, production custody and mobile integration require separate validation. To evaluate a later leanSPHINCS revision, add separate pins and adapt the signer encoding, account patch, and reference vector together before extending the profile selector.
+
+## EqualFlow Core execution
+
+After the submodule/toolchain setup above, run from the repository root.
+
+```sh
+make core-execution CORE_PROFILE=5646
+make core-execution CORE_PROFILE=6772
+```
+
+Each command runs its own disposable Geth/Rundler chain and confirms the
+profile's independent known answer in Rust and Solidity. The Rust Core fixture
+uses the same entries for chain identity, simulation, signing, journaling and
+settlement that an embedding application calls. It exercises the first and
+repeat native transfer, authorized rotation, an exact ERC-20 transfer by the
+new owner, and an included execution failure after a state change. The report
+records submission path, packed bytes, actual UserOperation gas, review gas
+budget, signing counts and confirmed effects.
+
+The [6772 profile](profiles/6772.json) pins a second leanVM signer and
+independent upstream Python reference. Its tagged proof is 6,773 bytes, and
+the public key holds two left-aligned 20-byte words. The independent reference
+uses `keygen(seed, STANDARD)` and `sign(key, digest + bytes(8))`.
+The metadata-bearing Solidity verifier is separately pinned to the earlier
+revision with the direct Solidity implementation and checked against the
+same vector. The build applies the width changes to an isolated copy of the
+existing EthLabs fixture. The original `make pq-interop` command continues to
+exercise its 5646 pins and the 7740 size control.
+
+The fixture replays Standard JSON, compares complete compiler bytecode and
+metadata, and checks creation bytes include the reproduced runtime's IPFS
+commitment before the first setup transaction. For the dynamically deployed
+factory, implementation, verifier and token, it compares onchain runtime
+bytes with that reproduced runtime outside compiler-declared immutable ranges.
+It then records the actual full runtime hashes, deployed addresses, local
+Geth genesis hash, and proxy code in the trusted release manifest. Core checks
+the manifest against canonical chain state and verifies the immutable
+EntryPoint, SenderCreator, implementation and verifier linkages before use.
+The EntryPoint allocation and SenderCreator are pinned independently to v0.8
+bytecode in the Geth genesis helper. These manifests describe disposable
+releases with local addresses. They are captured in the fixture output.
