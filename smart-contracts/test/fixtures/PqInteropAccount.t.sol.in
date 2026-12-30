@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {SimpleSphincsAccountFactory} from "../src/SimpleSphincsAccountFactory.sol";
+import {SimpleSphincsAccount} from "../src/SimpleSphincsAccount.sol";
+import {IEntryPoint} from "account-abstraction/interfaces/IEntryPoint.sol";
+import {PackedUserOperation} from "account-abstraction/interfaces/PackedUserOperation.sol";
+import {ISenderCreator} from "account-abstraction/interfaces/ISenderCreator.sol";
+
+interface VmInterop {
+    function expectRevert(bytes4 selector) external;
+    function expectRevert(bytes calldata reason) external;
+    function prank(address sender) external;
+}
+
+/// @notice These tests run against the isolated patched EthLabs build.
+contract PqInteropAccountTest {
+    VmInterop private constant VM = VmInterop(address(uint160(uint256(keccak256("hevm cheat code")))));
+    bytes32 private constant PUBLIC_SEED = bytes32(hex"bfa620a555fbb192a36d609f2004d659b720");
+    bytes32 private constant PUBLIC_ROOT = bytes32(hex"b63e4d20df2634c6115701c4ffffa4897b29");
+
+    SimpleSphincsAccountFactory private factory;
+
+    function setUp() public {
+        factory = new SimpleSphincsAccountFactory(IEntryPoint(address(this)), address(this), address(this));
+    }
+
+    /// @notice Stand in for SenderCreator in the factory policy tests.
+    function senderCreator() external view returns (ISenderCreator) {
+        return ISenderCreator(address(this));
+    }
+
+    function testProxyInitializesBothKeyWordsAndRejectsRecoverySignature() public {
+        address expected = factory.getAddress(PUBLIC_SEED, PUBLIC_ROOT, address(0), 0);
+        require(expected.code.length == 0, "proxy already exists");
+        SimpleSphincsAccount proxy = factory.createAccount(PUBLIC_SEED, PUBLIC_ROOT, address(0), 0);
+        require(address(proxy) == expected && expected.code.length != 0, "wrong CREATE2 proxy");
+        (bytes32 publicSeed, bytes32 root) = proxy.owner();
+        require(publicSeed == PUBLIC_SEED && root == PUBLIC_ROOT, "wrong proxy owner");
+        require(proxy.recoveryKey() == address(0), "recovery enabled");
+        PackedUserOperation memory op;
+        op.signature = bytes.concat(hex"01", new bytes(65));
+        require(proxy.validateUserOp(op, bytes32(0), 0) == 1, "recovery signature accepted");
+    }
+
+    function testFactoryRejectsNonzeroRecoveryKey() public {
+        VM.expectRevert(SimpleSphincsAccountFactory.RecoveryDisabled.selector);
+        factory.createAccount(PUBLIC_SEED, PUBLIC_ROOT, address(1), 0);
+    }
+
+    function testFactoryRejectsOtherCaller() public {
+        VM.expectRevert(abi.encodeWithSelector(
+            SimpleSphincsAccountFactory.NotSenderCreator.selector, address(1), address(factory), address(this)
+        ));
+        VM.prank(address(1));
+        factory.createAccount(PUBLIC_SEED, PUBLIC_ROOT, address(0), 0);
+    }
+}
