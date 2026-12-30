@@ -8,6 +8,7 @@ mod adapters;
 pub mod execution;
 mod model;
 mod planner;
+pub mod statics;
 mod values;
 
 pub use adapters::{Adapter, Candidate, TransferAdapter, TransferIntent};
