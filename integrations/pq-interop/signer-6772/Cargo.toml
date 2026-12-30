@@ -1,0 +1,15 @@
+[package]
+name = "equalflow-interop-signer-6772"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT"
+publish = false
+
+[dependencies]
+lean_sphincs = { git = "https://github.com/leanEthereum/leanVM", rev = "8a3bd77f86f4c149762d8a2c59465c0e4e5a0e5b" }
+zeroize = "1"
+
+[[bin]]
+name = "equalflow-interop-signer-6772"
+path = "../signer/src/main.rs"

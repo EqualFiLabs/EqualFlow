@@ -27,3 +27,8 @@ ENTRYPOINT ?= 0.8
 .PHONY: pq-interop
 pq-interop:
 	@python3 -B scripts/pq-interop --profile "$(PROFILE)" --entrypoint "$(ENTRYPOINT)"
+
+CORE_PROFILE ?= 5646
+.PHONY: core-execution
+core-execution:
+	@python3 -B scripts/core-execution --profile "$(CORE_PROFILE)"

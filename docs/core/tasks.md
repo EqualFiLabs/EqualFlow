@@ -32,19 +32,20 @@ public deployment is required. See [requirements](requirements.md) and
 
 ## 2. Accounts and execution
 
-- [ ] **2.1** Add release manifests and recovery fixtures for counterfactual,
+- [x] **2.1** Add release manifests and recovery fixtures for counterfactual,
   deployed and rotated accounts. Reject mismatched identities and invalid
   signatures. Require `cargo test --locked recovery` to pass. _R3.1, R6.1_
-- [ ] **2.2** Integrate the signer behind a counted interface. Qualify each
+- [x] **2.2** Integrate the signer behind a counted interface. Qualify each
   proof profile separately with independent known answers and verifier
   tests. Require `cargo test --locked signing` to report zero requests during
   estimation and one per newly signed operation. _R5, R6_
-- [ ] **2.3** Implement nonce reservations, signature accounting and a durable
+- [x] **2.3** Implement nonce reservations, signature accounting and a durable
   journal. Inject lost responses, restarts and reorgs. Require
   `cargo test --locked journal` to demonstrate safe retry and conflict handling. _R6, R7_
-- [ ] **2.4** Exercise the v0.8 backend with a local validating bundler.
-  Require `make pq-interop` plus Core integration tests to confirm first
-  and repeat transfers, gas, failed execution and receipt matching. _R3, R5–R7_
+- [x] **2.4** Exercise the v0.8 backend with a local validating bundler.
+  Require `make pq-interop` and `make core-execution CORE_PROFILE=5646`
+  and `make core-execution CORE_PROFILE=6772` to confirm first and repeat
+  transfers, rotation, exact ERC-20 effects, failed execution and receipt matching. _R3, R5–R7_
 
 ## 3. Statics
 

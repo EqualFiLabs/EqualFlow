@@ -81,19 +81,21 @@ pub enum ProofKind {
     LeanSphincs5646,
     #[serde(rename = "lean_sphincs_6772_model")]
     LeanSphincs6772Model,
+    #[serde(rename = "lean_sphincs_6772")]
+    LeanSphincs6772,
 }
 
 impl ProofKind {
     pub const fn tag(self) -> u8 {
         match self {
-            Self::LeanSphincs5646 | Self::LeanSphincs6772Model => 0,
+            Self::LeanSphincs5646 | Self::LeanSphincs6772Model | Self::LeanSphincs6772 => 0,
         }
     }
 
     pub const fn proof_bytes(self) -> u16 {
         match self {
             Self::LeanSphincs5646 => 5_646,
-            Self::LeanSphincs6772Model => 6_772,
+            Self::LeanSphincs6772Model | Self::LeanSphincs6772 => 6_772,
         }
     }
 }
@@ -264,6 +266,16 @@ pub enum ErrorCode {
     OperationTooLarge,
     Serialization,
     InconsistentPlan,
+    UnsupportedExecution,
+    AccountIdentity,
+    ExecutionPolicy,
+    InvalidAuthorization,
+    Simulation,
+    Signing,
+    Journal,
+    ReservationConflict,
+    Submission,
+    Settlement,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]

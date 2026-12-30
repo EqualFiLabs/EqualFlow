@@ -55,7 +55,7 @@ def trailer(code):
     return suffix.hex()
 
 
-def build_contracts(profile, work):
+def build_contracts(profile, work, *, core_execution=False):
     check(platform.system() == "Linux" and platform.machine() == "x86_64",
           "the pinned interop compiler and execution stack require Linux x86_64")
     for tool in ("cast", "forge"):
@@ -81,6 +81,8 @@ def build_contracts(profile, work):
                    cwd=work, env=patch_env, check=True)
     subprocess.run(["git", "apply", PROJECT / "contracts/ethlabs-5646.patch"],
                    cwd=work, env=patch_env, check=True)
+    if profile["proofBytes"] == 6772:
+        adapt_6772(work)
     upstream = profile["leanSphincsRevision"]
     verifier = f"{RAW}/ethereum/lean-sphincs/{upstream}/evm/src/LeanSphincs.sol"
     (work / "src/LeanSphincs.sol").write_bytes(require_sha256(fetch(verifier), profile["verifierSha256"], "verifier"))
@@ -88,6 +90,12 @@ def build_contracts(profile, work):
     (work / "test").mkdir()
     shutil.copyfile(ROOT / "smart-contracts/test/fixtures/PqInteropAccount.t.sol.in",
                     work / "test/PqInteropAccount.t.sol")
+    artifacts_to_build = dict(ARTIFACTS)
+    if core_execution:
+        shutil.copyfile(ROOT / "smart-contracts/test/fixtures/CoreExecutionFixtures.sol.in",
+                        work / "src/CoreExecutionFixtures.sol")
+        for contract in ("CoreExecutionReceiver", "CoreExecutionToken"):
+            artifacts_to_build[contract] = "CoreExecutionFixtures.sol"
     # Ignore inherited Foundry overrides so the retained input defines the build.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("FOUNDRY_", "DAPP_"))}
     env["FOUNDRY_CONFIG"] = str(work / "foundry.toml")
@@ -107,7 +115,7 @@ def build_contracts(profile, work):
     replay = json.loads(output([compiler, "--standard-json"], input=standard_path.read_text(), cwd=work))
     check(not any(error["severity"] == "error" for error in replay.get("errors", [])), "solc replay failed")
     artifacts = {}
-    for contract, filename in ARTIFACTS.items():
+    for contract, filename in artifacts_to_build.items():
         artifact = json.loads((work / "out" / filename / f"{contract}.json").read_text())
         source = next(iter(artifact["metadata"]["settings"]["compilationTarget"]))
         compiled = replay["contracts"][source][contract]
@@ -116,14 +124,41 @@ def build_contracts(profile, work):
         check(compiled["evm"]["bytecode"]["object"] == creation[2:]
               and compiled["evm"]["deployedBytecode"]["object"] == runtime[2:]
               and compiled["metadata"] == artifact["rawMetadata"], f"Standard JSON mismatch for {contract}")
-        artifacts[contract] = (creation, trailer(runtime))
+        commitment = trailer(runtime)
+        check(commitment in creation, f"creation bytes lack the runtime IPFS commitment for {contract}")
+        artifacts[contract] = (creation, commitment)
     return artifacts
 
 
 def build_signer(profile):
-    signer = PROJECT / "signer"
+    suffix = "-6772" if profile["proofBytes"] == 6772 else ""
+    signer = PROJECT / ("signer" + suffix)
     lock = (signer / "Cargo.lock").read_text()
     check(f"#{profile['leanVMRevision']}\"" in lock, "Rust signer lock does not match profile revision")
     subprocess.run(["cargo", "test", "--locked", "--release"], cwd=signer, check=True)
     subprocess.run(["cargo", "build", "--locked", "--release"], cwd=signer, check=True)
-    return signer / "target/release/equalflow-interop-signer"
+    return signer / ("target/release/equalflow-interop-signer" + suffix)
+
+
+def adapt_6772(work):
+    """Apply only the width changes to the separately built 6772 release."""
+    changes = {
+        "LeanSphincsSimpleAccount.sol": [
+            ("36-byte key", "40-byte key", 1),
+            ("18-byte public", "20-byte public", 1),
+            ("5,646-byte", "6,772-byte", 1),
+            ("5646;", "6772;", 1),
+            ("uint112(uint256(", "uint96(uint256(", 2),
+            ("four-zero-byte", "eight-zero-byte", 1),
+        ],
+        "SimpleSphincsAccountFactory.sol": [
+            ("uint112(uint256(", "uint96(uint256(", 2),
+        ],
+    }
+    for name, replacements in changes.items():
+        path = work / "src" / name
+        source = path.read_text()
+        for before, after, count in replacements:
+            check(source.count(before) == count, f"unexpected 6772 account adaptation in {name}")
+            source = source.replace(before, after)
+        path.write_text(source)

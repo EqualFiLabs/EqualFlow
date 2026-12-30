@@ -11,6 +11,18 @@ impl Uint256 {
     pub const ZERO: Self = Self([0; 32]);
     pub const MAX: Self = Self([u8::MAX; 32]);
 
+    pub const fn from_be_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        let sum =
+            (BigUint::from_bytes_be(&self.0) + BigUint::from_bytes_be(&other.0)).to_bytes_be();
+        let mut word = [0; 32];
+        word[32usize.checked_sub(sum.len())?..].copy_from_slice(&sum);
+        Some(Self(word))
+    }
+
     pub const fn to_be_bytes(self) -> [u8; 32] {
         self.0
     }
@@ -20,6 +32,15 @@ impl From<u64> for Uint256 {
     fn from(value: u64) -> Self {
         let mut word = [0; 32];
         word[24..].copy_from_slice(&value.to_be_bytes());
+        Self(word)
+    }
+}
+
+#[cfg(unix)]
+impl Uint256 {
+    pub(crate) fn from_u128(value: u128) -> Self {
+        let mut word = [0; 32];
+        word[16..].copy_from_slice(&value.to_be_bytes());
         Self(word)
     }
 }
@@ -117,6 +138,10 @@ impl Bytes32 {
 
     pub const fn new(bytes: [u8; 32]) -> Self {
         Self(bytes)
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 }
 
