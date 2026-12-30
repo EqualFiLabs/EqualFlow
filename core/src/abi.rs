@@ -55,6 +55,7 @@ pub(crate) fn measure_envelope(
         nonce,
         &init_code,
         &call_data,
+        &[[0; 32]; 3],
         &snapshot.paymaster_and_data.0,
         &signature,
     );
@@ -71,7 +72,10 @@ pub(crate) fn measure_envelope(
     })
 }
 
-fn encode_calls(calls: &[Call], account: AccountCapabilities) -> Result<(Wrapper, Vec<u8>), Error> {
+pub(crate) fn encode_calls(
+    calls: &[Call],
+    account: AccountCapabilities,
+) -> Result<(Wrapper, Vec<u8>), Error> {
     if let [call] = calls
         && account.execute
     {
@@ -110,11 +114,12 @@ fn encode_call_tuple(call: &Call) -> Vec<u8> {
     encoded
 }
 
-fn encode_user_operation(
+pub(crate) fn encode_user_operation(
     sender: Address,
     nonce: Uint256,
     init_code: &[u8],
     call_data: &[u8],
+    gas: &[[u8; 32]; 3],
     paymaster_and_data: &[u8],
     signature: &[u8],
 ) -> Vec<u8> {
@@ -130,7 +135,7 @@ fn encode_user_operation(
         push_dynamic(&mut tail, field);
     }
     // Fixed-width accountGasLimits, preVerificationGas and gasFees.
-    encoded.resize(encoded.len() + WORD * 3, 0);
+    encoded.extend(gas.iter().flatten());
     for field in [paymaster_and_data, signature] {
         push_size(&mut encoded, tuple_head_size + tail.len());
         push_dynamic(&mut tail, field);
@@ -168,6 +173,7 @@ mod tests {
             42.into(),
             &[0xcd; 33],
             &[0xab; 5],
+            &[[0; 32]; 3],
             &[0xef; 52],
             &[0x00, 0xfa, 0xce],
         );

@@ -57,7 +57,11 @@ fn run(args: &[std::ffi::OsString]) -> Result<(), Error> {
 }
 
 fn capabilities() -> Value {
-    let profiles = [ProofKind::LeanSphincs5646, ProofKind::LeanSphincs6772Model];
+    let profiles = [
+        ProofKind::LeanSphincs5646,
+        ProofKind::LeanSphincs6772Model,
+        ProofKind::LeanSphincs6772,
+    ];
     json!({
         "schema_versions": [SCHEMA_VERSION],
         "commands": ["capabilities", "plan", "inspect"],
