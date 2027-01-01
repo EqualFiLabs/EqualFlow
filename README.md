@@ -4,6 +4,8 @@ EqualFlow’s local ETH wallet uses EntryPoint v0.9. Every outgoing transfer req
 
 See [the mobile wallet guide](docs/mobile.md) for the device smoke test and local setup.
 
+For an opt-in Robinhood testnet deployment of the pinned Ethlabs account stack, see the [testnet release guide](docs/ethlabs-testnet-deployment.md). The shipped release record remains a local-chain fixture.
+
 ## Post-quantum signing CLI
 
 Run `make pq-smoke` from the repository root on Unix with Make, Python 3.9+, rustup
