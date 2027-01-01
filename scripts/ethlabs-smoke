@@ -93,7 +93,10 @@ def smoke(directory, ident, rpc, bundler, executor, cli, factory, device):
     new_key = mobile(device, {"CHAIN_PORT": chain_port, "BUNDLER_PORT": bundler_port,
                      "WALLET_ADDRESS": sender, "RECIPIENT": recipient}, rotate)
     final = v09.snapshot(rpc, sender, recipient)
-    check(final[0] == 3 and final[2] - sent[2] == 4 * v09.AMOUNT and view(rpc, sender, "owner()") == new_key
+    # Android also sends once from the reopened, in-place restored wallet.
+    mobile_transfers = 5 if device else 4
+    check(final[0] == 3 and final[2] - sent[2] == mobile_transfers * v09.AMOUNT
+          and view(rpc, sender, "owner()") == new_key
           and int(view(rpc, sender, "recoveryKey()"), 16) == 0, "rotated mobile transfer did not settle")
     # Cross-check all three successful operations at this exact sender against
     # the mined EntryPoint events and the actual stock bundler executor.

@@ -12,13 +12,17 @@ import 'package:pqc_wallet/services/secure_storage.dart';
 
 class _Store implements KeyValueStore {
   final String prefix;
+  final void Function(String)? beforeWrite;
   final void Function(String)? beforeDelete;
-  _Store(this.prefix, {this.beforeDelete});
+  _Store(this.prefix, {this.beforeWrite, this.beforeDelete});
   @override
   Future<String?> read(String k) => SecureStorage.instance.read('$prefix/$k');
   @override
-  Future<void> write(String k, String? v) =>
-      SecureStorage.instance.write('$prefix/$k', v);
+  Future<void> write(String k, String? v) async {
+    beforeWrite?.call(k);
+    await SecureStorage.instance.write('$prefix/$k', v);
+  }
+
   @override
   Future<void> delete(String k) async {
     beforeDelete?.call(k);
@@ -60,11 +64,14 @@ void main() {
     }, network.release);
     final ns = 'ethlabs-test/${DateTime.now().microsecondsSinceEpoch}';
     Future<void> boot(String profile,
-        {String? session, void Function(String)? beforeDelete}) async {
+        {String? session,
+        void Function(String)? beforeWrite,
+        void Function(String)? beforeDelete}) async {
       await t.pumpWidget(MaterialApp(
           home: WalletPage(
               key: ValueKey(session ?? profile),
-              store: _Store('$ns/$profile', beforeDelete: beforeDelete),
+              store: _Store('$ns/$profile',
+                  beforeWrite: beforeWrite, beforeDelete: beforeDelete),
               network: walletNetwork,
               factory: '')));
       await t.pumpAndSettle();
@@ -221,6 +228,7 @@ void main() {
     await confirmSend();
     expect(wireSubmissions, hasLength(2));
     expect(wireSubmissions.last, equals(wireSubmissions.first));
+    final settledTransfer = Operation(wireSubmissions.last);
     expect(await balance() - before, BigInt.from(2000000000000000));
     final nonce = await network.chain('eth_call', [
       {
@@ -294,6 +302,22 @@ void main() {
       }
       await Future<void>.delayed(const Duration(milliseconds: 250));
     }
+    // A failed backup write must leave the journal for a later retry.
+    await boot('new-restore', session: 'rotation-write-failed',
+        beforeWrite: (key) {
+      if (key == 'equalflow/ethlabs/v1/backup') {
+        throw StateError(
+            'Simulated storage failure during backup replacement.');
+      }
+    });
+    await tap('Unlock');
+    await unlock();
+    await wait(find
+        .text('Wallet action incomplete. Check the local network and signer.'));
+    expect(
+        await backupStore.read('equalflow/ethlabs/v1/backup'), originalBackup);
+    expect(await backupStore.read('equalflow/ethlabs/v1/pending/$created'),
+        isNotNull);
     // Interrupt journal cleanup after the new backup has been written.
     await boot('new-restore', session: 'rotation-cleanup', beforeDelete: (key) {
       if (key == 'equalflow/ethlabs/v1/pending/$created') {
@@ -322,6 +346,50 @@ void main() {
         await backupStore.read('equalflow/ethlabs/v1/backup') != originalBackup,
         isTrue);
 
+    // Simulate a device that kept its old backup while the owner rotated.
+    final staleStore = _Store('$ns/stale');
+    await staleStore.write('equalflow/ethlabs/v1/backup', originalBackup);
+    await staleStore.write(
+        'pqcwallet/pin-sha256', await backupStore.read('pqcwallet/pin-sha256'));
+    final stalePendingKey = 'equalflow/ethlabs/v1/pending/$created';
+    await staleStore.write(
+        stalePendingKey, PendingTransfer(settledTransfer).encode());
+    await boot('stale');
+    await tap('Restore wallet');
+    await unlock();
+    await wait(find.byKey(const Key('phrase')));
+    expect(await staleStore.read(stalePendingKey), isNull);
+    await t.enterText(find.byKey(const Key('phrase')), initialWords);
+    await tap('Restore');
+    await wait(find.byKey(const Key('restore-address')));
+    await t.enterText(find.byKey(const Key('restore-address')), created);
+    await tap('Open account');
+    await wait(find.text(
+        'Check the active owner phrase and that ECDSA recovery is disabled.'));
+    expect(
+        await staleStore.read('equalflow/ethlabs/v1/backup'), originalBackup);
+
+    await tap('Restore wallet');
+    await unlock();
+    await wait(find.byKey(const Key('phrase')));
+    await t.enterText(find.byKey(const Key('phrase')), replacementWords);
+    await tap('Restore');
+    await wait(find.byKey(const Key('restore-address')));
+    await t.enterText(find.byKey(const Key('restore-address')), created);
+    await tap('Open account');
+    await wait(find.text('Wallet restored.'));
+    expect(t.widget<SelectableText>(addressWidget).data, created);
+    expect(await staleStore.read('equalflow/ethlabs/v1/backup'),
+        isNot(originalBackup));
+    await boot('stale', session: 'restored-in-place');
+    await tap('Unlock');
+    await unlock();
+    await wait(addressWidget);
+    expect(t.widget<SelectableText>(addressWidget).data, created);
+    await startSend();
+    await confirmSend();
+    expect(await balance() - before, BigInt.from(3000000000000000));
+
     await boot('after-rotation');
     await tap('Restore wallet');
     await pin();
@@ -337,13 +405,13 @@ void main() {
         await network.open(replacement.publicKey, originalAddress: created);
     final retired =
         await network.prepare(currentAccount, recipient, parseEth('0.001'));
-    expect(BigInt.parse(retired.fields['nonce']!), BigInt.from(3));
+    expect(BigInt.parse(retired.fields['nonce']!), BigInt.from(4));
     await expectLater(network.submit(retired, priorKeys, (_) async {}),
         throwsA(isA<RpcRejected>().having((e) => e.code, 'code', -32507)));
-    expect(await balance() - before, BigInt.from(2000000000000000));
+    expect(await balance() - before, BigInt.from(3000000000000000));
     await startSend();
     await confirmSend();
-    expect(await balance() - before, BigInt.from(3000000000000000));
+    expect(await balance() - before, BigInt.from(4000000000000000));
     debugPrint('ETHLABS_MOBILE_ROTATION_CONFIRMED');
     debugPrint('NEW_ETHLABS_WALLET_CONFIRMED');
     for (final profile in [
@@ -351,6 +419,7 @@ void main() {
       'restore',
       'new',
       'new-restore',
+      'stale',
       'after-rotation'
     ]) {
       final store = _Store('$ns/$profile');

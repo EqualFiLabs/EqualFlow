@@ -15,7 +15,10 @@ dependencies:
   web3dart: ^2.7.3
   bip39: ^1.0.6
   crypto: ^3.0.3
-  flutter_secure_storage: ^9.0.0
+  # Pinned local copy of 9.2.4: Android writes/deletes use commit() so
+  # wallet backups and operation journals are durable before success.
+  flutter_secure_storage:
+    path: vendor/flutter_secure_storage
   collection: ^1.18.0
   shared_preferences: ^2.2.2
   qr_flutter: 4.1.0
