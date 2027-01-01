@@ -34,3 +34,4 @@ flutter:
   assets:
     - assets/pq-account.hex
     - assets/ethlabs-release.json
+    - assets/tokens.base.json
