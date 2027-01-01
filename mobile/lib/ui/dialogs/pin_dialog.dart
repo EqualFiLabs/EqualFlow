@@ -41,10 +41,8 @@ Future<String?> showPinSetupDialog(BuildContext context) {
                     alignment: Alignment.centerLeft,
                     child: Text(
                       error!,
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: Theme.of(context).colorScheme.error),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.error),
                     ),
                   ),
                 ],
@@ -57,11 +55,11 @@ Future<String?> showPinSetupDialog(BuildContext context) {
               ),
               FilledButton(
                 onPressed: () {
-                  final pin = pinCtrl.text.trim();
-                  final confirm = confirmCtrl.text.trim();
-                  if (pin.length < 4) {
-                    setState(
-                        () => error = 'PIN must be at least 4 digits long.');
+                  final pin = pinCtrl.text;
+                  final confirm = confirmCtrl.text;
+                  if (!RegExp(r'^[0-9]{4,}$').hasMatch(pin)) {
+                    setState(() => error =
+                        'Use at least 4 digits (0–9), with no spaces or letters.');
                     return;
                   }
                   if (pin != confirm) {
@@ -117,10 +115,8 @@ Future<String?> showPinEntryDialog(
                     alignment: Alignment.centerLeft,
                     child: Text(
                       error!,
-                      style: Theme.of(context)
-                          .textTheme
-                          .bodySmall
-                          ?.copyWith(color: Theme.of(context).colorScheme.error),
+                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(context).colorScheme.error),
                     ),
                   ),
                 ],
